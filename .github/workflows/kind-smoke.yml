@@ -870,7 +870,7 @@ jobs:
           NEEDS_DISCOVER_OUTPUTS_CHART_VERSION: ${{ needs.discover.outputs.chart_version }}
       # After the helm install above, so that step keeps the runner's helm.
       - name: Install the project toolchain (provides cosign)
-        uses: metio/ci/breto@ea51f93c544bfae83c8aaa180ea6c5ff2e8da2b3 # 2026.11.29225659
+        uses: metio/ci/breto@4606236fd6c0f96ed935768cdac76498c02f8c4e # 2026.12.7081219
         with:
           registries: github:metio/toolchains
       - name: Scenario — cosign signature gate (verify + pin vs held)
