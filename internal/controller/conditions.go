@@ -158,6 +158,13 @@ const (
 	// unverified is deployed.
 	ReasonImageUnverified = "ImageUnverified"
 
+	// ReasonPruneFailed: the run applied and verified every stage, but deleting
+	// the objects that fell out of the render (or tearing down a stage removed
+	// from the spec) failed. The pass's migration and action ledgers are
+	// persisted, so the retry does not re-run them; status.version and
+	// lastAppliedRevisions advance only on a pass that completes.
+	ReasonPruneFailed = "PruneFailed"
+
 	// ReasonRBACDenied: an apiserver call the reconciler made — resolving a
 	// source CR, an impersonated tenant get/list, or the apply itself — failed
 	// with Forbidden, or referenced a kind the apiserver does not know (the CRD
@@ -234,6 +241,7 @@ var AllReasons = []string{
 	ReasonStageFailed,
 	ReasonStageProgressing,
 	ReasonImageUnverified,
+	ReasonPruneFailed,
 	ReasonRBACDenied,
 	ReasonSoaking,
 	ReasonAwaitingPromotion,

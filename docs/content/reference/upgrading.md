@@ -9,6 +9,15 @@ release that needs action gets a section below, headed by its calendar version; 
 release with no section needs no migration — a plain upgrade (bump the chart's
 `appVersion` or pull the new image tag) suffices.
 
+## After 2026.12.23230309
+
+A run whose prune or stage teardown fails now reports `Ready=False` with the
+reason [`PruneFailed`](/runbooks/prunefailed/) and records the migrations and
+actions it already ran, so the retry does not run them again. Such a run used to
+leave Ready at its previous value and repeat every migration and action of the
+pass on the retry. Alerting that matches on Ready reasons should treat
+`PruneFailed` as a failure that needs action.
+
 ## After 2026.12.7094735
 
 A kubeconfig named by `spec.kubeConfig.secretRef` may carry only inline

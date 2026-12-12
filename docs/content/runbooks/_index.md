@@ -52,6 +52,7 @@ rollout will not progress until you fix it.
 | Reason | What it means |
 |---|---|
 | [`StageFailed`](/runbooks/stagefailed/) | A stage failed to fetch, build, apply, verify, or run an action. |
+| [`PruneFailed`](/runbooks/prunefailed/) | Every stage applied, but deleting objects that fell out of the render failed. |
 | [`Stalled`](/runbooks/stalled/) | The run cannot make progress and will not retry until the spec changes. |
 | [`InvalidSpec`](/runbooks/invalidspec/) | The spec is invalid; the Message names the offending field or action. |
 | [`InvalidVersion`](/runbooks/invalidversion/) | A version source or value could not be parsed as semver. |
