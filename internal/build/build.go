@@ -24,6 +24,7 @@ import (
 	"github.com/fluxcd/pkg/ssa/normalize"
 	ssautils "github.com/fluxcd/pkg/ssa/utils"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/kustomize/api/resource"
 )
 
 // placeholderNamespace is the name the Flux generator injects for an otherwise
@@ -153,30 +154,69 @@ func Build(files map[string]string, opts Options, vars map[string]string) ([]*un
 	if err != nil {
 		return nil, fmt.Errorf("kustomize build: %w", err)
 	}
-	yamlBytes, err := resMap.AsYaml()
-	if err != nil {
-		return nil, fmt.Errorf("render build output: %w", err)
-	}
-
-	if len(vars) > 0 {
-		substituted, serr := envsubst.Eval(string(yamlBytes), func(k string) (string, bool) {
-			v, ok := vars[k]
-			return v, ok
-		})
-		if serr != nil {
-			return nil, fmt.Errorf("post-build substitution: %w", serr)
+	var objects []*unstructured.Unstructured
+	if len(vars) == 0 {
+		yamlBytes, rerr := resMap.AsYaml()
+		if rerr != nil {
+			return nil, fmt.Errorf("render build output: %w", rerr)
 		}
-		yamlBytes = []byte(substituted)
-	}
-
-	objects, err := ssautils.ReadObjects(bytes.NewReader(yamlBytes))
-	if err != nil {
-		return nil, fmt.Errorf("parse build output: %w", err)
+		objects, err = ssautils.ReadObjects(bytes.NewReader(yamlBytes))
+		if err != nil {
+			return nil, fmt.Errorf("parse build output: %w", err)
+		}
+	} else {
+		objects, err = substitute(resMap.Resources(), vars)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if err := normalize.UnstructuredList(objects); err != nil {
 		return nil, fmt.Errorf("normalize objects: %w", err)
 	}
 	return dropPlaceholder(objects), nil
+}
+
+// yamlLineBreaks are the characters a YAML parser ends a line on. A
+// substituted value keeps none of them: inside a block-style document a line
+// break lets the value close the scalar it replaces and write fields, or a
+// "---" separator and whole further objects, that the source never rendered.
+var yamlLineBreaks = strings.NewReplacer("\n", "", "\r", "", "\u0085", "", " ", "", " ", "")
+
+// substitute runs post-build variable substitution over each rendered object on
+// its own and parses each result back into exactly one object, so a value can
+// change the content of the object it appears in but never the number of
+// objects the stage applies. Values lose their line breaks first, as fluxcd's
+// kustomize-controller strips newlines from postBuild values.
+func substitute(resources []*resource.Resource, vars map[string]string) ([]*unstructured.Unstructured, error) {
+	clean := make(map[string]string, len(vars))
+	for k, v := range vars {
+		clean[k] = yamlLineBreaks.Replace(v)
+	}
+	lookup := func(k string) (string, bool) {
+		v, ok := clean[k]
+		return v, ok
+	}
+
+	objects := make([]*unstructured.Unstructured, 0, len(resources))
+	for _, res := range resources {
+		raw, err := res.AsYAML()
+		if err != nil {
+			return nil, fmt.Errorf("render %s: %w", res.CurId(), err)
+		}
+		substituted, err := envsubst.Eval(string(raw), lookup)
+		if err != nil {
+			return nil, fmt.Errorf("post-build substitution in %s: %w", res.CurId(), err)
+		}
+		parsed, err := ssautils.ReadObjects(strings.NewReader(substituted))
+		if err != nil {
+			return nil, fmt.Errorf("parse %s after post-build substitution: %w", res.CurId(), err)
+		}
+		if len(parsed) != 1 {
+			return nil, fmt.Errorf("post-build substitution turned %s into %d objects, want 1", res.CurId(), len(parsed))
+		}
+		objects = append(objects, parsed[0])
+	}
+	return objects, nil
 }
 
 // fluxKustomization synthesizes the Flux-Kustomization-shaped unstructured the

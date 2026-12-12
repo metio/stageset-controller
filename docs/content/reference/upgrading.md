@@ -9,6 +9,16 @@ release that needs action gets a section below, headed by its calendar version; 
 release with no section needs no migration — a plain upgrade (bump the chart's
 `appVersion` or pull the new image tag) suffices.
 
+## After 2026.12.7094735
+
+`postBuild` substitution removes every line break from a value before inserting
+it, and substitutes each rendered object on its own. A value that carries a line
+break arrives as one line, and a substitution that would turn one object into
+none or several fails the stage with `post-build substitution turned … into N
+objects, want 1`. Move multi-line data into the source or a generator. A
+trailing newline, as a Secret created from a file usually carries, changes
+nothing.
+
 ## After 2026.11.23060648
 
 A `stages.metio.wtf/promote` token now applies only to a stage that is held at
