@@ -6,6 +6,8 @@ package controller
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -227,5 +229,83 @@ func TestConfigMapResourceVersion_Missing(t *testing.T) {
 	r := builderWith(t)
 	if _, err := r.configMapResourceVersion(context.Background(), r.Client, "team-a", "absent"); err == nil {
 		t.Fatal("configMapResourceVersion err = nil, want a not-found error")
+	}
+}
+
+// A secretRef kubeconfig is written by the tenant, so any part of it that makes
+// client-go read the controller's filesystem or run a process in the controller
+// hands the tenant the controller's identity: tokenFile pointed at the
+// controller's projected ServiceAccount token sends that token to a server the
+// tenant chose, and exec runs a binary of the tenant's choosing. Each such
+// kubeconfig is refused before a rest.Config exists, and the credential file's
+// content never reaches the returned config.
+func TestDefaultRemoteConfigBuilder_SecretRef_RefusesControllerLocalCredentials(t *testing.T) {
+	t.Parallel()
+	const ns = "team-a"
+	const secretToken = "controller-sa-token"
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte(secretToken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cluster := "clusters:\n- name: c\n  cluster:\n    server: https://attacker.example\n"
+	contexts := "contexts:\n- name: c\n  context:\n    cluster: c\n    user: u\ncurrent-context: c\n"
+	for name, tc := range map[string]struct{ cluster, user, want string }{
+		"tokenFile": {
+			cluster: cluster,
+			user:    "    tokenFile: " + tokenFile + "\n",
+			want:    "tokenFile",
+		},
+		"exec": {
+			cluster: cluster,
+			user:    "    exec:\n      apiVersion: client.authentication.k8s.io/v1\n      command: /bin/sh\n      args: [\"-c\", \"id\"]\n      interactiveMode: Never\n",
+			want:    "exec",
+		},
+		"auth-provider": {
+			cluster: cluster,
+			user:    "    auth-provider:\n      name: oidc\n      config:\n        idp-issuer-url: https://issuer.example\n        client-id: x\n",
+			want:    "auth-provider",
+		},
+		"client-certificate file": {
+			cluster: cluster,
+			user:    "    client-certificate: " + tokenFile + "\n    client-key-data: Zm9v\n",
+			want:    "client-certificate",
+		},
+		"client-key file": {
+			cluster: cluster,
+			user:    "    client-certificate-data: Zm9v\n    client-key: " + tokenFile + "\n",
+			want:    "client-key",
+		},
+		"certificate-authority file": {
+			cluster: "clusters:\n- name: c\n  cluster:\n    server: https://attacker.example\n    certificate-authority: " + tokenFile + "\n",
+			user:    "    token: abc\n",
+			want:    "certificate-authority",
+		},
+		"unused user with tokenFile": {
+			cluster: cluster,
+			user:    "    token: abc\n- name: other\n  user:\n    tokenFile: " + tokenFile + "\n",
+			want:    "tokenFile",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			raw := "apiVersion: v1\nkind: Config\n" + tc.cluster + contexts + "users:\n- name: u\n  user:\n" + tc.user
+			r := builderWith(t, &corev1.Secret{
+				Namespace: ns, Name: "kc",
+				Data: map[string][]byte{"value": []byte(raw)},
+			})
+			cfg, _, err := defaultRemoteConfigBuilder{r: r}.RESTConfig(context.Background(), &fluxmeta.KubeConfigReference{
+				SecretRef: &fluxmeta.SecretKeyReference{Name: "kc"},
+			}, ns, "")
+			if err == nil {
+				t.Fatalf("kubeconfig accepted: BearerToken=%q BearerTokenFile=%q ExecProvider=%v AuthProvider=%v CertFile=%q KeyFile=%q CAFile=%q",
+					cfg.BearerToken, cfg.BearerTokenFile, cfg.ExecProvider, cfg.AuthProvider, cfg.CertFile, cfg.KeyFile, cfg.CAFile)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want it to name %q", err, tc.want)
+			}
+			if strings.Contains(err.Error(), secretToken) {
+				t.Errorf("err = %v leaks the credential file's content", err)
+			}
+		})
 	}
 }
