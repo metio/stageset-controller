@@ -111,6 +111,16 @@ nothing further. Mark a source `optional: true` to skip it when it is absent.
 > value non-numeric (e.g. `"v${COUNT}"`) or build it with a `configMapGenerator`,
 > otherwise the apply fails with `expected string, got int`. This matches Flux
 > kustomize-controller's post-build substitution.
+>
+> **A substituted value is one line.** Substitution runs on each rendered object
+> separately, and every line break (`\n`, `\r`, and the Unicode line and
+> paragraph separators) is removed from a value before it is inserted. A value
+> can change the object it appears in, but it cannot add a field below the one
+> it replaces, and it cannot add an object: a stage whose substitution would turn
+> one object into none or several fails before anything is applied. Whoever can
+> write a `substituteFrom` ConfigMap or Secret therefore cannot make a stage
+> apply objects its source never rendered. Carry multi-line data, such as a PEM
+> certificate, in the source or a generator rather than through `postBuild`.
 
 ## Reusing one artifact across environments
 

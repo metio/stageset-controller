@@ -327,6 +327,11 @@ Variable substitution after build and patching:
             optional: true             # tolerate a missing source
 ```
 
+Each rendered object is substituted on its own, and values lose their line
+breaks first, so a value cannot add fields below the one it replaces or add
+objects to the stage. A substitution that turns one object into none or several
+fails the stage.
+
 ### conflictPolicy
 
 Per-resource answers to apply conflicts (immutable fields, ownership):

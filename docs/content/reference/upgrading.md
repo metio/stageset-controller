@@ -26,6 +26,14 @@ credentials come from a cloud provider's IAM uses
 instead of an `exec` plugin. The failing stage's condition message names the
 fields it refused.
 
+`postBuild` substitution removes every line break from a value before inserting
+it, and substitutes each rendered object on its own. A value that carries a line
+break arrives as one line, and a substitution that would turn one object into
+none or several fails the stage with `post-build substitution turned … into N
+objects, want 1`. Move multi-line data into the source or a generator. A
+trailing newline, as a Secret created from a file usually carries, changes
+nothing.
+
 ## After 2026.11.23060648
 
 A `stages.metio.wtf/promote` token now applies only to a stage that is held at
