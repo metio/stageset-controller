@@ -4,6 +4,7 @@
 package build
 
 import (
+	"strings"
 	"testing"
 
 	apiskustomize "github.com/fluxcd/pkg/apis/kustomize"
@@ -146,6 +147,79 @@ data:
 	got := byKindName(t, objs, "ConfigMap", "app-config")
 	if v, _, _ := unstructured.NestedString(got.Object, "data", "cluster"); v != "prod-fra-1" {
 		t.Fatalf("substituted value = %q, want prod-fra-1", v)
+	}
+}
+
+// A substitution value comes from a ConfigMap or Secret that may be writable by
+// someone who cannot change the StageSet or its source, so it must not be able
+// to add objects or fields the source never rendered.
+func TestBuild_SubstitutionCannotInjectObjects(t *testing.T) {
+	t.Parallel()
+	cm := `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: app
+data:
+  k: ${v}
+`
+	for name, value := range map[string]string{
+		// kustomize emits keys sorted (apiVersion, data, kind, metadata), so the
+		// value completes the object it lands in and opens one that absorbs the
+		// trailing kind and metadata.
+		"line feeds":       "x\nkind: Namespace\nmetadata:\n  name: injected\n---\napiVersion: v1\ndata:\n  a: b",
+		"carriage returns": "x\rkind: Namespace\rmetadata:\r  name: injected\r---\rapiVersion: v1\rdata:\r  a: b",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			objs, err := Build(map[string]string{"cm.yaml": cm}, Options{}, map[string]string{"v": value})
+			if err != nil {
+				// Refusing the render is as safe as neutralising the value.
+				return
+			}
+			if len(objs) != 1 {
+				t.Fatalf("got %d objects, want 1: a substituted value added objects", len(objs))
+			}
+			if got := objs[0]; got.GetKind() != "ConfigMap" || got.GetName() != "app" {
+				t.Fatalf("got %s/%s, want ConfigMap/app", got.GetKind(), got.GetName())
+			}
+		})
+	}
+}
+
+func TestBuild_SubstitutionCannotInjectFields(t *testing.T) {
+	t.Parallel()
+	cm := `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: app
+data:
+  k: ${v}
+`
+	objs, err := Build(map[string]string{"cm.yaml": cm}, Options{}, map[string]string{"v": "x\n  injected: z"})
+	if err != nil {
+		return
+	}
+	got := byKindName(t, objs, "ConfigMap", "app")
+	data, _, _ := unstructured.NestedStringMap(got.Object, "data")
+	if _, ok := data["injected"]; ok || len(data) != 1 {
+		t.Fatalf("data = %v, want only key k: a substituted value added fields", data)
+	}
+}
+
+func TestBuild_SubstitutionPerObject(t *testing.T) {
+	t.Parallel()
+	objs, err := Build(map[string]string{"cm.yaml": configMap, "deploy.yaml": strings.Replace(deployment, "image: nginx", "image: ${image}", 1)},
+		Options{}, map[string]string{"image": "nginx:1.27"})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if len(objs) != 2 {
+		t.Fatalf("got %d objects, want 2", len(objs))
+	}
+	got := byKindName(t, objs, "Deployment", "web")
+	containers, _, _ := unstructured.NestedSlice(got.Object, "spec", "template", "spec", "containers")
+	if img := containers[0].(map[string]any)["image"]; img != "nginx:1.27" {
+		t.Fatalf("image = %v, want nginx:1.27", img)
 	}
 }
 
