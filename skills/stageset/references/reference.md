@@ -10,7 +10,10 @@ This is a compact cheat-sheet.
 - `retryInterval`, `driftDetectionInterval`, `timeout`, `suspend`
 - `dependsOn: [{name, namespace}]` — ordering between StageSets
 - `serviceAccountName` — impersonated for every cluster operation
-- `kubeConfig.secretRef` — apply to a remote cluster
+- `kubeConfig.secretRef` — apply to a remote cluster; the kubeconfig carries inline
+  credentials only (`token`, `*-data`): `tokenFile`, `exec`, `auth-provider` and
+  file-path certificates fail the stage. `kubeConfig.configMapRef` selects
+  cloud-provider auth (`aws`/`azure`/`gcp`/`generic`) instead
 - `version.{fromArtifact|value}` + `migrations[]` — version-gated migrations
 - `rollbackOnFailure` — restore last-good revision on failure
 - `updateWindows[]` (`type: Allow|Deny`, cron `schedule`+`duration` or `from`/`to`,
