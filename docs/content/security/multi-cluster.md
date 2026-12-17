@@ -195,6 +195,15 @@ own namespace, so grant that ServiceAccount `get` on it — a kubeconfig the
 ServiceAccount cannot read fails the stage rather than connecting. The kubeconfig
 payload defaults to the `value` key.
 
+The kubeconfig carries its credentials inline: `token`,
+`client-certificate-data`, `client-key-data` and `certificate-authority-data`.
+The controller refuses a kubeconfig in which any user or cluster sets `tokenFile`,
+`exec`, `auth-provider`, `client-certificate`, `client-key` or
+`certificate-authority`, because each of them reads a file in the controller's
+container or runs a command in its process, with the controller's identity
+rather than the tenant's. For credentials minted by a cloud provider, use
+`configMapRef` below.
+
 ### Cloud-provider auth
 
 Instead of storing a self-contained kubeconfig in a Secret, point `kubeConfig` at

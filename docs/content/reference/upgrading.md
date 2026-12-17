@@ -9,6 +9,23 @@ release that needs action gets a section below, headed by its calendar version; 
 release with no section needs no migration — a plain upgrade (bump the chart's
 `appVersion` or pull the new image tag) suffices.
 
+## After 2026.12.7094735
+
+A kubeconfig named by `spec.kubeConfig.secretRef` may carry only inline
+credentials. The stage fails, before the controller connects to the remote
+cluster, when any user or cluster in that kubeconfig sets `tokenFile`, `exec`,
+`auth-provider`, `client-certificate`, `client-key` or `certificate-authority`.
+Each of these makes client-go read a file in the controller's container or run
+a command in its process, so a StageSet author could send the controller's own
+ServiceAccount token to a server of their choice or run code as the controller.
+
+Replace each of them with its inline form (`token`, `client-certificate-data`,
+`client-key-data`, `certificate-authority-data`). A remote cluster whose
+credentials come from a cloud provider's IAM uses
+[`spec.kubeConfig.configMapRef`](/security/multi-cluster/#cloud-provider-auth)
+instead of an `exec` plugin. The failing stage's condition message names the
+fields it refused.
+
 ## After 2026.11.23060648
 
 A `stages.metio.wtf/promote` token now applies only to a stage that is held at

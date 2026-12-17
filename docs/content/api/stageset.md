@@ -123,8 +123,9 @@ spec:
   [`serviceAccountName`](#serviceaccountname) to target a different tenant. See
   [multi-cluster and tenancy](/security/multi-cluster/).
 - **`kubeConfig`** — apply to a remote cluster. Set exactly one of:
-  - **`secretRef`** — a Secret holding a self-contained kubeconfig (with its own
-    embedded credentials).
+  - **`secretRef`** — a Secret holding a self-contained kubeconfig with inline
+    credentials; `tokenFile`, `exec`, `auth-provider` and file-path certificates
+    are refused.
   - **`configMapRef`** — a ConfigMap selecting cloud-provider workload-identity
     auth (`aws`, `azure`, `gcp`, or `generic`); the cluster bearer token is
     minted by the cloud's IAM/STS. See

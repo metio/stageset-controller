@@ -7,6 +7,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 
 	fluxmeta "github.com/fluxcd/pkg/apis/meta"
 	authutils "github.com/fluxcd/pkg/auth/utils"
@@ -91,11 +94,11 @@ func (b defaultRemoteConfigBuilder) RESTConfig(ctx context.Context, kc *fluxmeta
 		if err != nil {
 			return nil, "", err
 		}
-		// A malformed kubeconfig Secret is treated as a transient stage failure
+		// A malformed or refused kubeconfig Secret is a transient stage failure
 		// (not errInvalidKubeConfigSpec) so the secretRef path keeps its existing
 		// behavior: the run fails the stage and backs off rather than going
 		// terminal.
-		cfg, err := clientcmd.RESTConfigFromKubeConfig(raw)
+		cfg, err := tenantKubeConfig(raw)
 		if err != nil {
 			return nil, "", fmt.Errorf("parsing kubeConfig secret %q: %w", kc.SecretRef.Name, err)
 		}
@@ -408,4 +411,48 @@ func (r *StageSetReconciler) configMapResourceVersion(ctx context.Context, reade
 		return "", fmt.Errorf("kubeConfig configMap %q: %w", name, err)
 	}
 	return cm.ResourceVersion, nil
+}
+
+// tenantKubeConfig parses a kubeconfig a tenant stored in a Secret into the
+// rest.Config of its current context. The tenant wrote every byte of it, so
+// any field that makes client-go act with the controller's own filesystem or
+// process is refused: tokenFile and the file-path TLS fields read files in the
+// controller container (its projected ServiceAccount token among them, whose
+// token-mint grant reaches every ServiceAccount in the cluster), exec runs a
+// binary inside the controller, and auth-provider plugins run in-process. Only
+// inline credentials remain. Every user and cluster entry is checked, not only
+// the current context's, so no field is judged by which context it sits in.
+func tenantKubeConfig(raw []byte) (*rest.Config, error) {
+	kc, err := clientcmd.Load(raw)
+	if err != nil {
+		return nil, err
+	}
+	var refused []string
+	for _, name := range slices.Sorted(maps.Keys(kc.AuthInfos)) {
+		u := kc.AuthInfos[name]
+		if u == nil {
+			continue
+		}
+		for field, set := range map[string]bool{
+			"tokenFile":          u.TokenFile != "",
+			"exec":               u.Exec != nil,
+			"auth-provider":      u.AuthProvider != nil,
+			"client-certificate": u.ClientCertificate != "",
+			"client-key":         u.ClientKey != "",
+		} {
+			if set {
+				refused = append(refused, fmt.Sprintf("users[%s].%s", name, field))
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(kc.Clusters)) {
+		if c := kc.Clusters[name]; c != nil && c.CertificateAuthority != "" {
+			refused = append(refused, fmt.Sprintf("clusters[%s].certificate-authority", name))
+		}
+	}
+	if len(refused) > 0 {
+		slices.Sort(refused)
+		return nil, fmt.Errorf("kubeconfig uses credentials local to the controller, which a tenant kubeconfig may not (use the inline token, client-certificate-data, client-key-data or certificate-authority-data instead): %s", strings.Join(refused, ", "))
+	}
+	return clientcmd.NewDefaultClientConfig(*kc, &clientcmd.ConfigOverrides{}).ClientConfig()
 }
