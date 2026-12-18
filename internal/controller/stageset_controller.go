@@ -307,8 +307,14 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	// logr->slog bridge turns those into structured JSON fields.
 	logger := log.FromContext(ctx)
 
+	// The StageSet is read past the informer cache. A run's own inventory and
+	// ledger writes requeue its key, so the next run regularly starts before the
+	// cache holds the previous run's status patch; a cached read would see the
+	// action ledger without that run's entries and fire revision-scoped actions
+	// a second time. graphReader falls back to the cached client when no
+	// APIReader is wired.
 	var ss stagesv1.StageSet
-	if err := r.Get(ctx, req.NamespacedName, &ss); err != nil {
+	if err := r.graphReader().Get(ctx, req.NamespacedName, &ss); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	span.SetAttributes(attribute.Int64("stageset.generation", ss.Generation))
