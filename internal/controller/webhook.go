@@ -6,6 +6,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"math"
 	"reflect"
 	"strconv"
 
@@ -357,18 +358,33 @@ func validatePromotion(ss *stagesv1.StageSet) error {
 }
 
 func validateThresholdBounds(stage string, c *stagesv1.AnalysisCheck) error {
-	if c.Threshold.Min == nil && c.Threshold.Max == nil {
-		return fmt.Errorf("stage %q promotion.analysis check %q must set at least one of threshold.min or threshold.max", stage, c.Name)
+	return validateThreshold(fmt.Sprintf("stage %q promotion.analysis check %q threshold", stage, c.Name), c.Threshold)
+}
+
+// validateThreshold rejects a threshold no scalar can be judged against: one
+// with no bound passes every value, a NaN bound compares false both ways and so
+// passes every value too, and a min above max fails every value.
+func validateThreshold(where string, th stagesv1.Threshold) error {
+	if th.Min == nil && th.Max == nil {
+		return fmt.Errorf("%s must set at least one of min or max", where)
 	}
-	if c.Threshold.Min != nil {
-		if _, err := parseThresholdValue(fmt.Sprintf("stage %q check %q threshold.min", stage, c.Name), *c.Threshold.Min); err != nil {
+	var lo, hi float64
+	if th.Min != nil {
+		v, err := parseThresholdValue(where+".min", *th.Min)
+		if err != nil {
 			return err
 		}
+		lo = v
 	}
-	if c.Threshold.Max != nil {
-		if _, err := parseThresholdValue(fmt.Sprintf("stage %q check %q threshold.max", stage, c.Name), *c.Threshold.Max); err != nil {
+	if th.Max != nil {
+		v, err := parseThresholdValue(where+".max", *th.Max)
+		if err != nil {
 			return err
 		}
+		hi = v
+	}
+	if th.Min != nil && th.Max != nil && lo > hi {
+		return fmt.Errorf("%s.min %q is greater than max %q, so no value can satisfy it", where, *th.Min, *th.Max)
 	}
 	return nil
 }
@@ -411,10 +427,15 @@ func validateMetricSource(where string, src stagesv1.MetricSource) error {
 	return nil
 }
 
+// parseThresholdValue accepts only finite decimals: strconv.ParseFloat also
+// parses NaN and ±Inf, which leave a bound meaningless.
 func parseThresholdValue(where, s string) (float64, error) {
 	v, err := strconv.ParseFloat(s, 64)
 	if err != nil {
 		return 0, fmt.Errorf("%s %q is not a number", where, s)
+	}
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, fmt.Errorf("%s %q must be a finite number", where, s)
 	}
 	return v, nil
 }

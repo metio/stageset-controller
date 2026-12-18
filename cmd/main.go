@@ -310,6 +310,9 @@ func (m *managerRunner) run(ctx context.Context) error {
 		if err := (&controller.ImageVerificationPolicyValidator{}).SetupWebhookWithManager(mgr); err != nil {
 			return fmt.Errorf("setup ImageVerificationPolicy webhook: %w", err)
 		}
+		if err := (&controller.FleetRolloutValidator{}).SetupWebhookWithManager(mgr); err != nil {
+			return fmt.Errorf("setup FleetRollout webhook: %w", err)
+		}
 	}
 
 	if *c.GateAddr != "" {

@@ -462,26 +462,34 @@ func ParseScalar(s string) (float64, error) {
 }
 
 // ThresholdSatisfied reports whether value is within th's inclusive min/max
-// bounds. An unset bound is no limit on that side. A malformed bound string is
-// an error (the webhook normally rejects it; this is the reconciler fallback).
+// bounds. An unset bound is no limit on that side. A bound that is not a finite
+// number, or a min above max, is an error rather than a verdict: a NaN bound
+// compares false both ways and would pass every value. The webhook normally
+// rejects these; this is the reconciler fallback.
 func ThresholdSatisfied(th stagesv1.Threshold, value float64) (bool, error) {
+	lo, hi := math.Inf(-1), math.Inf(1)
 	if th.Min != nil {
-		min, err := strconv.ParseFloat(*th.Min, 64)
+		v, err := strconv.ParseFloat(*th.Min, 64)
 		if err != nil {
 			return false, fmt.Errorf("threshold min %q is not a number: %w", *th.Min, err)
 		}
-		if value < min {
-			return false, nil
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return false, fmt.Errorf("threshold min %q is not a finite number", *th.Min)
 		}
+		lo = v
 	}
 	if th.Max != nil {
-		max, err := strconv.ParseFloat(*th.Max, 64)
+		v, err := strconv.ParseFloat(*th.Max, 64)
 		if err != nil {
 			return false, fmt.Errorf("threshold max %q is not a number: %w", *th.Max, err)
 		}
-		if value > max {
-			return false, nil
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return false, fmt.Errorf("threshold max %q is not a finite number", *th.Max)
 		}
+		hi = v
 	}
-	return true, nil
+	if lo > hi {
+		return false, fmt.Errorf("threshold min %q is greater than max %q", *th.Min, *th.Max)
+	}
+	return value >= lo && value <= hi, nil
 }
