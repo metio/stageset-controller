@@ -13,6 +13,7 @@ import (
 
 	"github.com/fluxcd/cli-utils/pkg/object"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -26,11 +27,15 @@ type fakeWaiter struct {
 	err     error
 	stalled bool
 	block   bool
+	delay   time.Duration
 	waited  atomic.Int64
 }
 
 func (f *fakeWaiter) Wait(ctx context.Context, _ object.ObjMetadataSet, _ time.Duration) error {
 	f.waited.Add(1)
+	if f.delay > 0 {
+		time.Sleep(f.delay)
+	}
 	if f.block {
 		<-ctx.Done()
 		return ctx.Err()
@@ -233,4 +238,37 @@ func TestHeartbeat(t *testing.T) {
 			t.Errorf("report ran after stop returned (%d -> %d)", settled, got)
 		}
 	})
+}
+
+// The verify timeout bounds the kstatus wait and the readyChecks expressions
+// together: a wait that succeeds just before the deadline leaves the
+// expressions only what remains of it.
+func TestVerifyStage_TimeoutBoundsWaitAndExprsTogether(t *testing.T) {
+	t.Parallel()
+	r, ss := verifyFixture(t, false, time.Hour)
+	stage := &ss.Spec.Stages[0]
+	stage.ReadyChecks = &stagesv1.ReadyChecks{Exprs: []stagesv1.CustomHealthCheck{
+		{APIVersion: "v1", Kind: "ConfigMap", Current: "false"},
+	}}
+	// The ConfigMap is never created, so the expression never holds.
+	cm := &unstructured.Unstructured{}
+	cm.SetAPIVersion("v1")
+	cm.SetKind("ConfigMap")
+	cm.SetNamespace("ns")
+	cm.SetName("absent")
+	const timeout = 3 * time.Second
+	w := &fakeWaiter{delay: timeout - 500*time.Millisecond}
+
+	start := time.Now()
+	got := r.verifyStage(context.Background(), ss, stage, w, r.Client,
+		object.ObjMetadataSet{{Name: "absent", Namespace: "ns"}},
+		[]*unstructured.Unstructured{cm}, timeout)
+	elapsed := time.Since(start)
+
+	if got.cause == nil {
+		t.Fatal("an expression that never holds must not verify")
+	}
+	if elapsed > timeout+time.Second {
+		t.Errorf("verifyStage took %s, want about the %s timeout", elapsed, timeout)
+	}
 }

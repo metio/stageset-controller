@@ -70,6 +70,7 @@ func (r *StageSetReconciler) verifyStage(
 	timeout time.Duration,
 ) verifyOutcome {
 	logger := log.FromContext(ctx)
+	start := time.Now()
 	deadline := r.now().Add(timeout)
 	logger.V(1).Info("verifying stage readiness",
 		"stage", stage.Name, "objects", len(waitSet),
@@ -102,7 +103,11 @@ func (r *StageSetReconciler) verifyStage(
 			return verifyOutcome{cause: cause, progressing: progressing}
 		}
 	}
-	if err := evalReadyExprs(vctx, target, ss, stage, objects, timeout); err != nil {
+	// The expressions get only what the kstatus wait left of the timeout, so the
+	// whole verify phase stays within one bound. Elapsed time is read from the
+	// monotonic clock: r.now may be a fixed clock in tests.
+	remaining := max(timeout-time.Since(start), 0)
+	if err := evalReadyExprs(vctx, target, ss, stage, objects, remaining); err != nil {
 		if watch.Fired() {
 			return verifyOutcome{deleted: true}
 		}
