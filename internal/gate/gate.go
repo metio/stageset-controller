@@ -109,12 +109,25 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		// which can carry build/decrypt/RBAC error detail on this unauthenticated
 		// endpoint. The full message stays on the StageSet status (RBAC-gated).
 		res.Phase, res.Revision = string(s.Phase), s.AppliedRevision
-		if s.Phase == stagesv1.StageReady {
-			res.Ready = true
-			respond(w, req, res, http.StatusOK, "stage %q is Ready at %s\n", stage, s.AppliedRevision)
+		if s.Phase != stagesv1.StageReady {
+			respond(w, req, res, http.StatusForbidden, "stage %q is not Ready (phase=%s)\n", stage, s.Phase)
 			return
 		}
-		respond(w, req, res, http.StatusForbidden, "stage %q is not Ready (phase=%s)\n", stage, s.Phase)
+		// Ready in status describes the spec and revision of the run that wrote
+		// it. A spec change the controller has not observed, or a newer pinned
+		// revision this stage has not applied yet, makes that reading stale. A
+		// stage with no pinned revision recorded is denied too, so a status
+		// written before pinning was recorded never opens the gate.
+		if ss.Status.ObservedGeneration != ss.Generation {
+			respond(w, req, res, http.StatusForbidden, "stage %q: spec generation %d is not reconciled yet\n", stage, ss.Generation)
+			return
+		}
+		if pinned, ok := ss.Status.PinnedStageRevisions[stage]; !ok || pinned != s.AppliedRevision {
+			respond(w, req, res, http.StatusForbidden, "stage %q is Ready at %s, not at the pinned revision\n", stage, s.AppliedRevision)
+			return
+		}
+		res.Ready = true
+		respond(w, req, res, http.StatusOK, "stage %q is Ready at %s\n", stage, s.AppliedRevision)
 		return
 	}
 	respond(w, req, res, http.StatusForbidden, "stage %q not found in stageset %s/%s\n", stage, namespace, name)

@@ -4265,6 +4265,15 @@ spec:
                   FleetRollout reads it to derive which version to approve — the version the
                   member's own source already offers — so a fleet need not restate a target.
                 type: string
+              pinnedStageRevisions:
+                additionalProperties:
+                  type: string
+                description: |-
+                  PinnedStageRevisions holds the artifact revision pinned for each stage in
+                  the current or last run, keyed by stage name. It is written before any
+                  stage applies, so a stage whose appliedRevision differs from its pinned
+                  revision has a newer revision pending.
+                type: object
               stages:
                 description: Stages reports per-stage progress.
                 items:

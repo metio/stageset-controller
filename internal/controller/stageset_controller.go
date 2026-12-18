@@ -421,6 +421,7 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	// snapshot so rollback can detect changed substituteFrom inputs.
 	subDigests := make([]string, len(ss.Spec.Stages))
 	pinned := make(map[string]string, len(ss.Spec.Stages))
+	pinnedStages := make(map[string]string, len(ss.Spec.Stages))
 	for i := range ss.Spec.Stages {
 		// Dynamically watch a producer kind the first time it's referenced so its
 		// failures surface here immediately, not at the next retryInterval.
@@ -433,8 +434,19 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		}
 		resolved[i] = ra
 		pinned[ra.Key()] = ra.Revision
+		pinnedStages[ss.Spec.Stages[i].Name] = ra.Revision
 	}
 	ss.Status.LastAttemptedRevisions = pinned
+	// The stage gate compares each stage's appliedRevision with its pinned
+	// revision, so a newly pinned revision is persisted before any stage
+	// applies: a stage Ready at the previous revision stops passing the gate
+	// for the whole run, not only once the run writes its stage statuses.
+	if !maps.Equal(ss.Status.PinnedStageRevisions, pinnedStages) {
+		ss.Status.PinnedStageRevisions = pinnedStages
+		if uerr := r.patchStatus(ctx, patchHelper, &ss); uerr != nil {
+			return ctrl.Result{}, uerr
+		}
+	}
 
 	// Time-based delivery: hold a new-revision rollout (or, under
 	// windowScope=All, any reconcile) while update windows are closed, unless

@@ -28,10 +28,16 @@ func gateClient(t *testing.T, objs ...client.Object) client.Client {
 	return fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).Build()
 }
 
+// stageSet builds a StageSet whose stages are each pinned at the revision they
+// report as applied, the state a finished run leaves behind.
 func stageSet(ns, name string, stages ...stagesv1.StageStatus) *stagesv1.StageSet {
+	pinned := make(map[string]string, len(stages))
+	for _, s := range stages {
+		pinned[s.Name] = s.AppliedRevision
+	}
 	return &stagesv1.StageSet{
 		Namespace: ns, Name: name,
-		Status: stagesv1.StageSetStatus{Stages: stages},
+		Status: stagesv1.StageSetStatus{Stages: stages, PinnedStageRevisions: pinned},
 	}
 }
 
@@ -219,6 +225,7 @@ func TestGate_ReadyAtPreviousRevisionIsDenied(t *testing.T) {
 	ss := stageSet("flux-system", "platform",
 		stagesv1.StageStatus{Name: "web", Phase: stagesv1.StageReady, AppliedRevision: "rev1"})
 	ss.Status.LastAttemptedRevisions = map[string]string{"apps/src": "rev2"}
+	ss.Status.PinnedStageRevisions = map[string]string{"web": "rev2"}
 	h := &Handler{Client: gateClient(t, ss)}
 	if code := gateCode(t, h, http.MethodGet, "/gate/flux-system/platform/web"); code != http.StatusForbidden {
 		t.Fatalf("stage Ready at previous revision gate = %d, want 403", code)
@@ -241,5 +248,18 @@ func TestGate_UnobservedGenerationIsDenied(t *testing.T) {
 	h := &Handler{Client: gateClient(t, ss)}
 	if code := gateCode(t, h, http.MethodGet, "/gate/flux-system/platform/web"); code != http.StatusForbidden {
 		t.Fatalf("unobserved generation gate = %d, want 403", code)
+	}
+}
+
+// A status written before pinned stage revisions were recorded carries no pin
+// for the stage, and the gate stays closed until a reconcile records one.
+func TestGate_NoPinnedRevisionIsDenied(t *testing.T) {
+	t.Parallel()
+	ss := stageSet("flux-system", "platform",
+		stagesv1.StageStatus{Name: "web", Phase: stagesv1.StageReady, AppliedRevision: "rev1"})
+	ss.Status.PinnedStageRevisions = nil
+	h := &Handler{Client: gateClient(t, ss)}
+	if code := gateCode(t, h, http.MethodGet, "/gate/flux-system/platform/web"); code != http.StatusForbidden {
+		t.Fatalf("stage without a pinned revision gate = %d, want 403", code)
 	}
 }
