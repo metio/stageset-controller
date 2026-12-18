@@ -19,7 +19,8 @@ option.
 ```text
 GET /gate/{namespace}/{stageset}/{stage}
   200  — the stage is Ready at the currently pinned revision
-  403  — the stage is not Ready (or not found / not gateable)
+  403  — the stage is not Ready, is Ready only at an earlier revision or spec
+         generation, or is not found / not gateable
 ```
 
 It is served on `--gate-bind-address` (default `:8082`) and exposed by the chart's
