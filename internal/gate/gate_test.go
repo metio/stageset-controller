@@ -210,3 +210,36 @@ func TestGate_LookupFailureLogs(t *testing.T) {
 		t.Fatalf("lookup failure should be logged, got: %q", buf.String())
 	}
 }
+
+// A stage still Ready at the revision of an earlier run must not pass the gate
+// while a newer revision is pinned: the new revision has not been applied or
+// verified yet.
+func TestGate_ReadyAtPreviousRevisionIsDenied(t *testing.T) {
+	t.Parallel()
+	ss := stageSet("flux-system", "platform",
+		stagesv1.StageStatus{Name: "web", Phase: stagesv1.StageReady, AppliedRevision: "rev1"})
+	ss.Status.LastAttemptedRevisions = map[string]string{"apps/src": "rev2"}
+	h := &Handler{Client: gateClient(t, ss)}
+	if code := gateCode(t, h, http.MethodGet, "/gate/flux-system/platform/web"); code != http.StatusForbidden {
+		t.Fatalf("stage Ready at previous revision gate = %d, want 403", code)
+	}
+	_, body := gateJSON(t, h, "/gate/flux-system/platform/web")
+	if body["ready"] != false {
+		t.Fatalf("ready = %v, want false", body["ready"])
+	}
+}
+
+// A spec change the controller has not observed yet may change what the stage
+// deploys, so its Ready status describes the previous spec.
+func TestGate_UnobservedGenerationIsDenied(t *testing.T) {
+	t.Parallel()
+	ss := stageSet("flux-system", "platform",
+		stagesv1.StageStatus{Name: "web", Phase: stagesv1.StageReady, AppliedRevision: "rev1"})
+	ss.Generation = 2
+	ss.Status.ObservedGeneration = 1
+	ss.Status.LastAttemptedRevisions = map[string]string{"apps/src": "rev1"}
+	h := &Handler{Client: gateClient(t, ss)}
+	if code := gateCode(t, h, http.MethodGet, "/gate/flux-system/platform/web"); code != http.StatusForbidden {
+		t.Fatalf("unobserved generation gate = %d, want 403", code)
+	}
+}
