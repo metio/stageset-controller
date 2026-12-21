@@ -66,7 +66,10 @@ Then layer options on, in roughly this order of need:
   PGP under `*.asc` (both tenant-scoped, read under `serviceAccountName`); cloud KMS
   uses the controller's ambient creds and needs no `secretRef`.
 - **Per-stage build surface** — `path`, `prune` (default true), `patches`
-  (Kustomize), `postBuild.substitute` / `substituteFrom`.
+  (Kustomize), `postBuild.substitute` / `substituteFrom`. A substituted value is
+  one line (line breaks are stripped) and each rendered object is substituted on
+  its own, so a value cannot add fields or objects; a substitution that yields
+  zero or several objects fails the stage. Carry multi-line data in the source.
 - **`actions`** (`pre` / `post` / `onFailure`) — each Action has **exactly one** of
   `patch` / `http` / `wait` / `job` / `delete` / `apply`.
 - **`readyChecks`** — `checks` (kstatus) and/or `exprs` (CEL) to define "healthy".
