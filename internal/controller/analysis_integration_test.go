@@ -247,3 +247,45 @@ func TestReconcile_Promotion_AnalysisDryRunProceeds(t *testing.T) {
 		t.Fatalf("dryRun should record the failing analysis result: %+v", got.Status.Stages[0].PromotionState)
 	}
 }
+
+// onFailure=Rollback deletes an object the failing revision added beside the
+// reverted one and drops it from the stage inventory.
+func TestReconcile_Promotion_AnalysisRollbackPrunesAddedObject(t *testing.T) {
+	c := testClient(t)
+	ns := newNamespace(t, c)
+	servedArtifact(t, c, ns, "ea-a", "", map[string]string{"cm.yaml": cmValManifest(ns, "rbk", "v1")})
+
+	an := analysisCheck("0.01")
+	an.OnFailure = "Rollback"
+	ss := &stagesv1.StageSet{
+		Namespace: ns, Name: "analysis-rollback-prune",
+		Spec: stagesv1.StageSetSpec{
+			Interval:          metav1.Duration{Duration: time.Minute},
+			RollbackOnFailure: true,
+			Stages: []stagesv1.Stage{
+				{Name: "stage-a", SourceRef: stagesv1.SourceReference{Name: "ea-a"}, Promotion: &stagesv1.StagePromotion{Analysis: an}},
+			},
+		},
+	}
+	if err := c.Create(context.Background(), ss); err != nil {
+		t.Fatalf("create StageSet: %v", err)
+	}
+	start := tm("2026-01-01T00:00:00Z").Time
+	reconcileWithQuerier(t, c, ss, start, &fakeQuerier{value: 0.005})
+
+	repointArtifact(t, c, ns, "ea-a", map[string]string{
+		"cm.yaml":  cmValManifest(ns, "rbk", "v2"),
+		"new.yaml": configMapManifest(ns, "cm-new"),
+	})
+	reconcileWithQuerier(t, c, getStageSet(t, c, ns, "analysis-rollback-prune"), start.Add(time.Minute), &fakeQuerier{value: 0.5})
+
+	if v := cmDataKey(t, c, ns, "rbk"); v != "v1" {
+		t.Fatalf("rbk = %q, want v1", v)
+	}
+	if cmExists(t, c, ns, "cm-new") {
+		t.Fatal("the object the failing revision added must be deleted by the revert")
+	}
+	if inv := storedNames(t, c, ss, "stage-a"); !inv["rbk"] || inv["cm-new"] {
+		t.Fatalf("stage-a inventory = %v, want rbk only", inv)
+	}
+}
