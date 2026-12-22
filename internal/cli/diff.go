@@ -165,6 +165,11 @@ func runDiff(ctx context.Context, o *options, opts diffOptions) error {
 	}
 
 	gate := o.newImageGate(c, opts.imageGate)
+	// pending collects the Namespaces and CRDs of this and every earlier selected
+	// stage, so an object that lives in or is an instance of one previews as a
+	// create. A namespace or kind only a later or unselected stage creates is not
+	// covered and still fails the diff.
+	var pending apply.PendingScope
 	priorStages := indexStageStatuses(ss.Status.Stages)
 	diffByStage := map[string][]diffrender.Change{}
 	renderedRefs := map[string][]inventory.ObjectRef{}
@@ -201,8 +206,9 @@ func runDiff(ctx context.Context, o *options, opts diffOptions) error {
 		}
 		renderedRefs[stage.Name] = refs
 		renders[stage.Name] = render
+		pending.Add(render.Objects)
 
-		changes, cerr := stageChanges(ctx, applier, applyClient, &ss, stage.Name, render.Objects, opts.serverSide)
+		changes, cerr := stageChanges(ctx, applier, applyClient, &ss, stage.Name, render.Objects, opts.serverSide, pending)
 		if cerr != nil {
 			return runtimeErr(cerr)
 		}
@@ -362,7 +368,7 @@ func pendingMigrations(ss *stagesv1.StageSet) []diffrender.MigrationPreview {
 
 // stageChanges turns a stage's rendered objects into per-object Changes, via a
 // server-side dry-run apply (default) or a client-side render-vs-live compare.
-func stageChanges(ctx context.Context, applier *apply.Applier, c client.Client, ss *stagesv1.StageSet, stage string, objects []*unstructured.Unstructured, serverSide bool) ([]diffrender.Change, error) {
+func stageChanges(ctx context.Context, applier *apply.Applier, c client.Client, ss *stagesv1.StageSet, stage string, objects []*unstructured.Unstructured, serverSide bool, pending apply.PendingScope) ([]diffrender.Change, error) {
 	if serverSide {
 		// Resolve the stage's conflictPolicy/force exactly as a reconcile would,
 		// so the dry-run is faithful: without it a force/Recreate stage would
@@ -377,7 +383,7 @@ func stageChanges(ctx context.Context, applier *apply.Applier, c client.Client, 
 			}
 			ch = resolved
 		}
-		entries, err := applier.Diff(ctx, ss.Name, ss.Namespace, objects, ch)
+		entries, err := applier.DiffPending(ctx, ss.Name, ss.Namespace, objects, ch, pending)
 		if err != nil {
 			return nil, err
 		}
@@ -395,13 +401,13 @@ func stageChanges(ctx context.Context, applier *apply.Applier, c client.Client, 
 		}
 		return out, nil
 	}
-	return clientSideChanges(ctx, c, stage, objects)
+	return clientSideChanges(ctx, c, stage, objects, pending)
 }
 
 // clientSideChanges compares each rendered object against its live counterpart
 // without a dry-run apply. Less faithful — it cannot show mutating-webhook or
 // apiserver-defaulting effects — but needs only read access.
-func clientSideChanges(ctx context.Context, c client.Client, stage string, objects []*unstructured.Unstructured) ([]diffrender.Change, error) {
+func clientSideChanges(ctx context.Context, c client.Client, stage string, objects []*unstructured.Unstructured, pending apply.PendingScope) ([]diffrender.Change, error) {
 	out := make([]diffrender.Change, 0, len(objects))
 	for _, obj := range objects {
 		live := &unstructured.Unstructured{}
@@ -409,7 +415,7 @@ func clientSideChanges(ctx context.Context, c client.Client, stage string, objec
 		err := c.Get(ctx, client.ObjectKeyFromObject(obj), live)
 		ch := diffrender.Change{Stage: stage, GVK: obj.GroupVersionKind(), Namespace: obj.GetNamespace(), Name: obj.GetName(), After: obj}
 		switch {
-		case apierrors.IsNotFound(err):
+		case apierrors.IsNotFound(err), pending.Covers(obj, err):
 			ch.Kind = diffrender.ChangeCreate
 		case err != nil:
 			return nil, err

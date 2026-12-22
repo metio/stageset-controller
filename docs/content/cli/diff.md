@@ -46,6 +46,17 @@ prints a warning. Listing the policies needs `list` on
 `imageverificationpolicies.stages.metio.wtf`; a stage that renders no container
 image needs no such permission.
 
+## Namespaces and CRDs the render creates
+
+A dry run persists nothing, so the apiserver rejects an object whose Namespace or
+CustomResourceDefinition does not exist yet. The diff reads such an object as a
+create when its Namespace, or a CRD declaring its group, kind and version, is
+rendered by the same stage or by an earlier stage of the same run. A Namespace or
+CRD that only a later stage, a stage left out by `--stage`, or an action creates
+still fails the diff with exit `3`. A CRD the render changes in place is not
+anticipated either: a custom resource is validated against the schema the cluster
+serves today, so one that uses a field only the rendered CRD adds fails the diff.
+
 ## Example
 
 ```shell
