@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -321,5 +322,40 @@ func TestReconcile_ImageVerification_SkipExempts(t *testing.T) {
 	}
 	if v.calls != 0 {
 		t.Fatalf("a skipped image must not be verified; verifier was called %d times", v.calls)
+	}
+}
+
+// TestReconcile_ImageVerification_DenyByDefaultReplicationController proves the
+// deny-by-default gate sees a ReplicationController's pod template, so an
+// ungoverned image in it holds the stage before anything applies.
+func TestReconcile_ImageVerification_DenyByDefaultReplicationController(t *testing.T) {
+	c := testClient(t)
+	ns := newNamespace(t, c)
+	rc := fmt.Sprintf(`apiVersion: v1
+kind: ReplicationController
+metadata:
+  name: app
+  namespace: %s
+spec:
+  selector: { app: app }
+  template:
+    metadata:
+      labels: { app: app }
+    spec:
+      containers:
+        - name: app
+          image: regdeny-rc.io/app:1.0
+`, ns)
+	servedArtifact(t, c, ns, "ea", "", map[string]string{"rc.yaml": rc})
+	ss := newStageSetNoWait(t, c, ns, "app", stagesv1.SourceReference{Name: "ea"})
+
+	reconcileWithImageVerifier(t, c, ss, &fakeImageVerifier{digest: "unused"}, true)
+
+	if r := readyReason(getStageSet(t, c, ns, "app")); r != ReasonImageUnverified {
+		t.Fatalf("deny-by-default should hold an ungoverned ReplicationController image; reason = %q", r)
+	}
+	var got corev1.ReplicationController
+	if err := c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: "app"}, &got); err == nil {
+		t.Fatalf("ReplicationController applied despite an unverified image")
 	}
 }

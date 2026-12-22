@@ -156,3 +156,88 @@ func TestMatch(t *testing.T) {
 		}
 	})
 }
+
+func TestExtractImages_ReplicationController(t *testing.T) {
+	rc := obj("ReplicationController", podTemplate(
+		[]any{container("app", "evil.io/rc:1")},
+		[]any{container("init", "reg.io/init:1")},
+	))
+	got := ExtractImages([]*unstructured.Unstructured{rc})
+	want := []string{"evil.io/rc:1", "reg.io/init:1"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("ExtractImages = %v, want %v", got, want)
+	}
+}
+
+func podTemplateObject(path ...string) *unstructured.Unstructured {
+	o := &unstructured.Unstructured{Object: map[string]any{"kind": "PodTemplate"}}
+	_ = unstructured.SetNestedSlice(o.Object, []any{container("app", "evil.io/pt:1")}, append(path, "containers")...)
+	return o
+}
+
+func TestExtractImages_PodTemplate(t *testing.T) {
+	got := ExtractImages([]*unstructured.Unstructured{podTemplateObject("template", "spec")})
+	if want := []string{"evil.io/pt:1"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("ExtractImages = %v, want %v", got, want)
+	}
+	// A PodTemplate's pod spec sits at top-level template.spec, not under spec.
+	if got := ExtractImages([]*unstructured.Unstructured{podTemplateObject("spec", "template", "spec")}); len(got) != 0 {
+		t.Fatalf("ExtractImages of spec.template.spec PodTemplate = %v, want none", got)
+	}
+}
+
+func imageVolume(name string, image any) any {
+	return map[string]any{"name": name, "image": image}
+}
+
+func volumeFixtures() []any {
+	return []any{
+		imageVolume("payload", map[string]any{"reference": "evil.io/payload:latest", "pullPolicy": "Always"}),
+		map[string]any{"name": "cfg", "configMap": map[string]any{"name": "cfg"}},
+		imageVolume("str", "evil.io/str:1"),
+		imageVolume("num", map[string]any{"reference": int64(42)}),
+		imageVolume("empty", map[string]any{"reference": ""}),
+	}
+}
+
+func TestExtractImages_ImageVolume(t *testing.T) {
+	d := obj("Deployment", podTemplate([]any{container("app", "reg.io/app:1")}, nil))
+	_ = unstructured.SetNestedSlice(d.Object, volumeFixtures(), "spec", "template", "spec", "volumes")
+	p := obj("Pod", map[string]any{"containers": []any{container("bare", "reg.io/bare:1")}, "volumes": volumeFixtures()})
+	got := ExtractImages([]*unstructured.Unstructured{d, p})
+	want := []string{"evil.io/payload:latest", "reg.io/app:1", "reg.io/bare:1"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("ExtractImages = %v, want %v", got, want)
+	}
+}
+
+func TestPinImages_ReplicationControllerPodTemplateAndVolumes(t *testing.T) {
+	rc := obj("ReplicationController", podTemplate([]any{container("app", "reg.io/rc:1")}, nil))
+	pt := podTemplateObject("template", "spec")
+	pod := obj("Pod", map[string]any{
+		"containers": []any{container("bare", "reg.io/bare:1")},
+		"volumes": []any{
+			imageVolume("payload", map[string]any{"reference": "reg.io/vol:1", "pullPolicy": "IfNotPresent"}),
+			imageVolume("other", map[string]any{"reference": "reg.io/other:1"}),
+		},
+	})
+	pins := map[string]string{
+		"reg.io/rc:1":  "reg.io/rc@sha256:aaa",
+		"evil.io/pt:1": "evil.io/pt@sha256:bbb",
+		"reg.io/vol:1": "reg.io/vol@sha256:ccc",
+	}
+	if err := PinImages([]*unstructured.Unstructured{rc, pt, pod}, pins); err != nil {
+		t.Fatalf("PinImages: %v", err)
+	}
+	got := ExtractImages([]*unstructured.Unstructured{rc, pt, pod})
+	want := []string{"evil.io/pt@sha256:bbb", "reg.io/bare:1", "reg.io/other:1", "reg.io/rc@sha256:aaa", "reg.io/vol@sha256:ccc"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("after PinImages ExtractImages = %v, want %v", got, want)
+	}
+	vols, _, _ := unstructured.NestedSlice(pod.Object, "spec", "volumes")
+	v := vols[0].(map[string]any)
+	img := v["image"].(map[string]any)
+	if v["name"] != "payload" || img["pullPolicy"] != "IfNotPresent" {
+		t.Fatalf("pinned volume lost its other fields: %v", v)
+	}
+}
