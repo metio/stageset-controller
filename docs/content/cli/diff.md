@@ -27,6 +27,24 @@ stagesetctl diff NAME [flags]
 | `--prune` | `true` | Show resources that would be deleted (fell out of inventory). |
 | `--color` | `auto` | Colorize output: `auto`, `always`, or `never`. |
 | `--exit-code` | `true` | Exit `1` when changes are found. `false` always exits `0` on a clean run. |
+| `--require-image-verification` | `false` | Refuse a container image no `ImageVerificationPolicy` governs, matching a controller run with `--require-image-verification`. |
+| `--image-verification-trusted-root` | _(none)_ | Path to a Sigstore `trusted_root.json` for keyless verification; empty fetches the public Sigstore root over TUF. |
+| `--image-verification-insecure-registry` | _(none)_ | Registry host reached over plain HTTP while fetching image signatures; repeatable. |
+
+## Image verification
+
+Container images an [`ImageVerificationPolicy`](/security/image-verification/)
+governs are verified and rewritten to the digest they verified before the diff,
+as the controller does before it applies, so the diff shows the
+`repository@sha256:…` image the controller writes and no spurious change of the
+tag. Verification runs on the machine running `stagesetctl`: it reaches the image
+registry with your registry credentials and, for keyless authorities without
+`--image-verification-trusted-root`, the public Sigstore TUF root. A failed
+verification exits `3`. The break-glass annotation
+`stages.metio.wtf/skip-image-verification` on the StageSet skips the check and
+prints a warning. Listing the policies needs `list` on
+`imageverificationpolicies.stages.metio.wtf`; a stage that renders no container
+image needs no such permission.
 
 ## Example
 

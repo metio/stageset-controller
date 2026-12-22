@@ -29,10 +29,26 @@ stagesetctl apply NAME [flags]
 | `--no-cross-namespace-refs` | `false` | Reject a stage `sourceRef` that targets another namespace, matching a controller run with `--no-cross-namespace-refs`, so the preview fails the way the controller would. |
 | `--wait` | `false` | Wait for each stage's objects to become ready before applying the next stage. |
 | `--timeout` | `5m` | Per-stage readiness timeout with `--wait`. |
+| `--require-image-verification` | `false` | Refuse a container image no `ImageVerificationPolicy` governs, matching a controller run with `--require-image-verification`. |
+| `--image-verification-trusted-root` | _(none)_ | Path to a Sigstore `trusted_root.json` for keyless verification; empty fetches the public Sigstore root over TUF. |
+| `--image-verification-insecure-registry` | _(none)_ | Registry host reached over plain HTTP while fetching image signatures; repeatable. |
 
 `apply` needs apply/patch RBAC for every object it writes. With `--as-tenant` that
 RBAC is the tenant ServiceAccount's, exactly as a reconcile applies — each stage
 under its own effective `serviceAccountName`.
+
+## Image verification
+
+Before a stage is applied, container images an
+[`ImageVerificationPolicy`](/security/image-verification/) governs are verified
+and rewritten to the digest they verified, as the controller does. A stage whose
+images fail verification is refused with exit `3` before anything of it is
+written; stages applied earlier in the same run stay applied. Verification runs on
+the machine running `stagesetctl`: it reaches the image registry with your
+registry credentials and, for keyless authorities without
+`--image-verification-trusted-root`, the public Sigstore TUF root. The break-glass
+annotation `stages.metio.wtf/skip-image-verification` on the StageSet skips the
+check and prints a warning.
 
 ## Example
 

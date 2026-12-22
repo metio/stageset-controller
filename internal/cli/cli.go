@@ -25,6 +25,7 @@ import (
 
 	stagesv1 "github.com/metio/stageset-controller/api/v1"
 	"github.com/metio/stageset-controller/internal/artifact"
+	"github.com/metio/stageset-controller/internal/imageverify"
 )
 
 // Exit codes follow the diff(1) / kubectl diff convention so GitOps pipelines
@@ -100,6 +101,10 @@ type options struct {
 	// restConfigOverride, when set, supersedes kubeconfig resolution. Tests
 	// inject envtest's *rest.Config here.
 	restConfigOverride *rest.Config
+
+	// imageVerifier, when set, replaces the sigstore verifier of the image gate.
+	// Tests inject a fake here.
+	imageVerifier imageverify.Verifier
 }
 
 // Run builds the root command bound to streams, executes it against args, and

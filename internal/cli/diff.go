@@ -35,6 +35,7 @@ type diffOptions struct {
 	prune            bool
 	color            string
 	exitCode         bool
+	imageGate        imageGateOptions
 }
 
 func newDiffCommand(o *options) *cobra.Command {
@@ -45,7 +46,11 @@ func newDiffCommand(o *options) *cobra.Command {
 		Long: "Render a StageSet's stages and show, per object, what a reconcile would create, configure, or delete — " +
 			"including resources pruned because they fell out of the inventory. By default the diff is a server-side " +
 			"dry-run apply (webhook- and defaulting-faithful) using the controller's field manager. Secret values are " +
-			"masked unless --show-secrets is given. Exit code is 0 when clean, 1 when changes are found, >2 on error.",
+			"masked unless --show-secrets is given. Exit code is 0 when clean, 1 when changes are found, >2 on error.\n\n" +
+			"Container images an ImageVerificationPolicy governs are verified and digest-pinned before the diff, as the " +
+			"controller does before it applies, so the diff shows the pinned image the controller would write. That reaches " +
+			"the image registry and, for keyless authorities without --image-verification-trusted-root, the public Sigstore " +
+			"TUF root from this machine, with your registry credentials. A verification failure exits 3.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			opts.name = args[0]
@@ -62,6 +67,7 @@ func newDiffCommand(o *options) *cobra.Command {
 	cmd.Flags().BoolVar(&opts.prune, "prune", true, "Show resources that would be deleted because they fell out of the inventory.")
 	cmd.Flags().StringVar(&opts.color, "color", "auto", "Colorize output: auto, always, or never.")
 	cmd.Flags().BoolVar(&opts.exitCode, "exit-code", true, "Exit 1 when changes are found. False always exits 0 on a clean run.")
+	addImageGateFlags(cmd.Flags(), &opts.imageGate)
 	return cmd
 }
 
@@ -158,6 +164,7 @@ func runDiff(ctx context.Context, o *options, opts diffOptions) error {
 		return runtimeErr(lerr)
 	}
 
+	gate := o.newImageGate(c, opts.imageGate)
 	priorStages := indexStageStatuses(ss.Status.Stages)
 	diffByStage := map[string][]diffrender.Change{}
 	renderedRefs := map[string][]inventory.ObjectRef{}
@@ -182,6 +189,12 @@ func runDiff(ctx context.Context, o *options, opts diffOptions) error {
 		// label on every applied object, so a faithful dry-run diff must too —
 		// otherwise the label on a live object reads as a spurious "configure".
 		apply.StampStageLabel(render.Objects, stagesv1.StageLabel, stage.Name)
+		// Verify and digest-pin governed images before the diff, as the controller
+		// does before it applies, so both the server-side and the client-side diff
+		// compare the pinned render the controller would write.
+		if gerr := gate.gateStage(ctx, &ss, stage.Name, render.Objects); gerr != nil {
+			return runtimeErr(gerr)
+		}
 		refs := make([]inventory.ObjectRef, 0, len(render.Objects))
 		for _, obj := range render.Objects {
 			refs = append(refs, stageinv.RefOf(obj))
