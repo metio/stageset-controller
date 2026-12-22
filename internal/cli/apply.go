@@ -24,6 +24,7 @@ type applyOptions struct {
 	noCrossNamespace bool
 	wait             bool
 	timeout          time.Duration
+	imageGate        imageGateOptions
 }
 
 func newApplyCommand(o *options) *cobra.Command {
@@ -37,7 +38,11 @@ func newApplyCommand(o *options) *cobra.Command {
 			"apply materializes the manifests only. It does NOT run stage actions, migrations, update-window gating, " +
 			"ready checks (beyond --wait), or pruning — those belong to the controller's reconcile loop. When a " +
 			"controller manages this StageSet it remains the source of truth and will reconcile on its own schedule; " +
-			"apply is for cluster-free workflows and break-glass. Preview first with `diff`.",
+			"apply is for cluster-free workflows and break-glass. Preview first with `diff`.\n\n" +
+			"Container images an ImageVerificationPolicy governs are verified and digest-pinned before a stage is applied, " +
+			"as the controller does; a stage whose images fail verification is refused before anything of it is written. " +
+			"Verification reaches the image registry and, for keyless authorities without --image-verification-trusted-root, " +
+			"the public Sigstore TUF root from this machine, with your registry credentials.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			opts.name = args[0]
@@ -50,6 +55,7 @@ func newApplyCommand(o *options) *cobra.Command {
 	cmd.Flags().BoolVar(&opts.noCrossNamespace, "no-cross-namespace-refs", false, "Match a controller run with --no-cross-namespace-refs: reject a stage sourceRef that targets another namespace, so the preview fails the same way the controller would.")
 	cmd.Flags().BoolVar(&opts.wait, "wait", false, "Wait for each stage's objects to become ready before applying the next stage.")
 	cmd.Flags().DurationVar(&opts.timeout, "timeout", 5*time.Minute, "Per-stage readiness timeout with --wait.")
+	addImageGateFlags(cmd.Flags(), &opts.imageGate)
 	return cmd
 }
 
@@ -118,6 +124,7 @@ func runApply(ctx context.Context, o *options, opts applyOptions) error {
 		return rt, nil
 	}
 
+	gate := o.newImageGate(c, opts.imageGate)
 	total := 0
 	for i := range selected {
 		stage := &selected[i]
@@ -138,6 +145,11 @@ func runApply(ctx context.Context, o *options, opts applyOptions) error {
 		// applied objects are indistinguishable from controller-applied ones and a
 		// later reconcile sees no drift.
 		apply.StampStageLabel(render.Objects, stagesv1.StageLabel, stage.Name)
+		// Verify and digest-pin governed images as the controller does; a stage
+		// whose images fail is refused before anything of it is written.
+		if gerr := gate.gateStage(ctx, &ss, stage.Name, render.Objects); gerr != nil {
+			return runtimeErr(gerr)
+		}
 
 		// Resolve the stage's conflictPolicy/force exactly as a reconcile does, so
 		// `stagesetctl apply` recreates / keeps objects the same way the controller

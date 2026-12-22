@@ -43,6 +43,13 @@ type DiffEntry struct {
 // labels are stamped first so the preview reflects exactly what a real apply
 // would write, conflict selectors included.
 func (a *Applier) Diff(ctx context.Context, name, namespace string, objects []*unstructured.Unstructured, conflicts ConflictHandling) ([]DiffEntry, error) {
+	return a.DiffPending(ctx, name, namespace, objects, conflicts, PendingScope{})
+}
+
+// DiffPending is Diff for a preview whose render creates the namespaces and kinds
+// in pending: an object whose dry run fails only because its namespace or kind
+// does not exist yet reads as a create. Any other error still fails the diff.
+func (a *Applier) DiffPending(ctx context.Context, name, namespace string, objects []*unstructured.Unstructured, conflicts ConflictHandling, pending PendingScope) ([]DiffEntry, error) {
 	a.rm.SetOwnerLabels(objects, name, namespace)
 	opts := ssa.DefaultDiffOptions()
 	opts.ForceSelector = conflicts.ForceSelector
@@ -51,6 +58,13 @@ func (a *Applier) Diff(ctx context.Context, name, namespace string, objects []*u
 	out := make([]DiffEntry, 0, len(objects))
 	for _, obj := range objects {
 		cse, existing, merged, err := a.rm.Diff(ctx, obj, opts)
+		if pending.Covers(obj, err) {
+			out = append(out, DiffEntry{
+				Action: DiffCreate, GVK: obj.GroupVersionKind(),
+				Namespace: obj.GetNamespace(), Name: obj.GetName(), Merged: obj.DeepCopy(),
+			})
+			continue
+		}
 		if err != nil {
 			return nil, fmt.Errorf("diff %s %s/%s: %w",
 				obj.GroupVersionKind(), obj.GetNamespace(), obj.GetName(), err)

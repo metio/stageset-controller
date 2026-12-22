@@ -77,6 +77,11 @@ If any governed image fails, the stage is held with `Ready=False` and reason
 `ImageUnverified`, and later stages never run. See the
 [ImageUnverified runbook](/runbooks/imageunverified/) for the remediation steps.
 
+`stagesetctl diff` and `stagesetctl apply` run the same gate on the machine they run on, with the same
+`--require-image-verification`, `--image-verification-trusted-root` and
+`--image-verification-insecure-registry` flags, so a preview shows the pinned image and a
+break-glass apply never writes an unverified tag.
+
 ## Sign images so they verify
 
 Images must carry a **new-format** Sigstore bundle, which cosign attaches to the image

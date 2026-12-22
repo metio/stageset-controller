@@ -27,6 +27,35 @@ stagesetctl diff NAME [flags]
 | `--prune` | `true` | Show resources that would be deleted (fell out of inventory). |
 | `--color` | `auto` | Colorize output: `auto`, `always`, or `never`. |
 | `--exit-code` | `true` | Exit `1` when changes are found. `false` always exits `0` on a clean run. |
+| `--require-image-verification` | `false` | Refuse a container image no `ImageVerificationPolicy` governs, matching a controller run with `--require-image-verification`. |
+| `--image-verification-trusted-root` | _(none)_ | Path to a Sigstore `trusted_root.json` for keyless verification; empty fetches the public Sigstore root over TUF. |
+| `--image-verification-insecure-registry` | _(none)_ | Registry host reached over plain HTTP while fetching image signatures; repeatable. |
+
+## Image verification
+
+Container images an [`ImageVerificationPolicy`](/security/image-verification/)
+governs are verified and rewritten to the digest they verified before the diff,
+as the controller does before it applies, so the diff shows the
+`repository@sha256:…` image the controller writes and no spurious change of the
+tag. Verification runs on the machine running `stagesetctl`: it reaches the image
+registry with your registry credentials and, for keyless authorities without
+`--image-verification-trusted-root`, the public Sigstore TUF root. A failed
+verification exits `3`. The break-glass annotation
+`stages.metio.wtf/skip-image-verification` on the StageSet skips the check and
+prints a warning. Listing the policies needs `list` on
+`imageverificationpolicies.stages.metio.wtf`; a stage that renders no container
+image needs no such permission.
+
+## Namespaces and CRDs the render creates
+
+A dry run persists nothing, so the apiserver rejects an object whose Namespace or
+CustomResourceDefinition does not exist yet. The diff reads such an object as a
+create when its Namespace, or a CRD declaring its group, kind and version, is
+rendered by the same stage or by an earlier stage of the same run. A Namespace or
+CRD that only a later stage, a stage left out by `--stage`, or an action creates
+still fails the diff with exit `3`. A CRD the render changes in place is not
+anticipated either: a custom resource is validated against the schema the cluster
+serves today, so one that uses a field only the rendered CRD adds fails the diff.
 
 ## Example
 

@@ -11,6 +11,7 @@ package imageverify
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"sort"
 	"strings"
@@ -26,6 +27,45 @@ import (
 // hold their own registry keychain and trusted root.
 type Verifier interface {
 	Verify(ctx context.Context, ref string, authorities []stagesv1.VerificationAuthority, require []stagesv1.AttestationRequirement) (digest string, err error)
+}
+
+// SkipAnnotation is the break-glass annotation on a StageSet: its value, a reason,
+// bypasses the image-verification gate. Every caller records the bypass where an
+// operator sees it, so a deliberate override is never silent.
+const SkipAnnotation = "stages.metio.wtf/skip-image-verification"
+
+// VerifyAndPin verifies every container image objects reference against policies
+// and rewrites each verified image to the digest it verified, in place. With no
+// policies and require unset there is nothing to enforce. An image no policy
+// governs fails only under require, and not when a policy exempted it by Skip; a
+// Skip in one policy never excuses an image from another policy that governs it.
+func VerifyAndPin(ctx context.Context, v Verifier, policies []stagesv1.ImageVerificationPolicy, require bool, objects []*unstructured.Unstructured) error {
+	if len(policies) == 0 && !require {
+		return nil
+	}
+	pins := map[string]string{}
+	for _, ref := range ExtractImages(objects) {
+		matched, skipped := Match(policies, ref)
+		if len(matched) == 0 {
+			if skipped || !require {
+				continue
+			}
+			return fmt.Errorf("image %q matches no ImageVerificationPolicy", ref)
+		}
+		var digest string
+		for i := range matched {
+			p := &matched[i]
+			d, err := v.Verify(ctx, ref, p.Spec.Authorities, p.Spec.RequireAttestations)
+			if err != nil {
+				return fmt.Errorf("image %q rejected by ImageVerificationPolicy %q: %w", ref, p.Name, err)
+			}
+			digest = d
+		}
+		if digest != "" && digest != ref {
+			pins[ref] = digest
+		}
+	}
+	return PinImages(objects, pins)
 }
 
 // ExtractImages returns the deduplicated, sorted set of container images referenced

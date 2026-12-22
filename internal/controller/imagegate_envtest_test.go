@@ -19,6 +19,7 @@ import (
 
 	stagesv1 "github.com/metio/stageset-controller/api/v1"
 	"github.com/metio/stageset-controller/internal/artifact"
+	"github.com/metio/stageset-controller/internal/imageverify"
 )
 
 // fakeImageVerifier stands in for the sigstore-go verifier: it returns a fixed
@@ -272,7 +273,7 @@ func TestReconcile_ImageVerification_BreakGlass(t *testing.T) {
 	imagePolicy(t, c, "bg-pol", "regbg.io/**")
 	servedArtifact(t, c, ns, "ea", "", map[string]string{"deploy.yaml": deploymentManifest(ns, "app", "regbg.io/app:1.0")})
 	ss := newStageSetNoWait(t, c, ns, "app", stagesv1.SourceReference{Name: "ea"})
-	ss.Annotations = map[string]string{skipImageVerificationAnnotation: "pipeline outage, INC-1234"}
+	ss.Annotations = map[string]string{imageverify.SkipAnnotation: "pipeline outage, INC-1234"}
 	if err := c.Update(context.Background(), ss); err != nil {
 		t.Fatalf("annotate StageSet: %v", err)
 	}

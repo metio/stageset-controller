@@ -35,6 +35,7 @@ type diffOptions struct {
 	prune            bool
 	color            string
 	exitCode         bool
+	imageGate        imageGateOptions
 }
 
 func newDiffCommand(o *options) *cobra.Command {
@@ -45,7 +46,11 @@ func newDiffCommand(o *options) *cobra.Command {
 		Long: "Render a StageSet's stages and show, per object, what a reconcile would create, configure, or delete — " +
 			"including resources pruned because they fell out of the inventory. By default the diff is a server-side " +
 			"dry-run apply (webhook- and defaulting-faithful) using the controller's field manager. Secret values are " +
-			"masked unless --show-secrets is given. Exit code is 0 when clean, 1 when changes are found, >2 on error.",
+			"masked unless --show-secrets is given. Exit code is 0 when clean, 1 when changes are found, >2 on error.\n\n" +
+			"Container images an ImageVerificationPolicy governs are verified and digest-pinned before the diff, as the " +
+			"controller does before it applies, so the diff shows the pinned image the controller would write. That reaches " +
+			"the image registry and, for keyless authorities without --image-verification-trusted-root, the public Sigstore " +
+			"TUF root from this machine, with your registry credentials. A verification failure exits 3.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			opts.name = args[0]
@@ -62,6 +67,7 @@ func newDiffCommand(o *options) *cobra.Command {
 	cmd.Flags().BoolVar(&opts.prune, "prune", true, "Show resources that would be deleted because they fell out of the inventory.")
 	cmd.Flags().StringVar(&opts.color, "color", "auto", "Colorize output: auto, always, or never.")
 	cmd.Flags().BoolVar(&opts.exitCode, "exit-code", true, "Exit 1 when changes are found. False always exits 0 on a clean run.")
+	addImageGateFlags(cmd.Flags(), &opts.imageGate)
 	return cmd
 }
 
@@ -158,6 +164,12 @@ func runDiff(ctx context.Context, o *options, opts diffOptions) error {
 		return runtimeErr(lerr)
 	}
 
+	gate := o.newImageGate(c, opts.imageGate)
+	// pending collects the Namespaces and CRDs of this and every earlier selected
+	// stage, so an object that lives in or is an instance of one previews as a
+	// create. A namespace or kind only a later or unselected stage creates is not
+	// covered and still fails the diff.
+	var pending apply.PendingScope
 	priorStages := indexStageStatuses(ss.Status.Stages)
 	diffByStage := map[string][]diffrender.Change{}
 	renderedRefs := map[string][]inventory.ObjectRef{}
@@ -182,14 +194,21 @@ func runDiff(ctx context.Context, o *options, opts diffOptions) error {
 		// label on every applied object, so a faithful dry-run diff must too —
 		// otherwise the label on a live object reads as a spurious "configure".
 		apply.StampStageLabel(render.Objects, stagesv1.StageLabel, stage.Name)
+		// Verify and digest-pin governed images before the diff, as the controller
+		// does before it applies, so both the server-side and the client-side diff
+		// compare the pinned render the controller would write.
+		if gerr := gate.gateStage(ctx, &ss, stage.Name, render.Objects); gerr != nil {
+			return runtimeErr(gerr)
+		}
 		refs := make([]inventory.ObjectRef, 0, len(render.Objects))
 		for _, obj := range render.Objects {
 			refs = append(refs, stageinv.RefOf(obj))
 		}
 		renderedRefs[stage.Name] = refs
 		renders[stage.Name] = render
+		pending.Add(render.Objects)
 
-		changes, cerr := stageChanges(ctx, applier, applyClient, &ss, stage.Name, render.Objects, opts.serverSide)
+		changes, cerr := stageChanges(ctx, applier, applyClient, &ss, stage.Name, render.Objects, opts.serverSide, pending)
 		if cerr != nil {
 			return runtimeErr(cerr)
 		}
@@ -349,7 +368,7 @@ func pendingMigrations(ss *stagesv1.StageSet) []diffrender.MigrationPreview {
 
 // stageChanges turns a stage's rendered objects into per-object Changes, via a
 // server-side dry-run apply (default) or a client-side render-vs-live compare.
-func stageChanges(ctx context.Context, applier *apply.Applier, c client.Client, ss *stagesv1.StageSet, stage string, objects []*unstructured.Unstructured, serverSide bool) ([]diffrender.Change, error) {
+func stageChanges(ctx context.Context, applier *apply.Applier, c client.Client, ss *stagesv1.StageSet, stage string, objects []*unstructured.Unstructured, serverSide bool, pending apply.PendingScope) ([]diffrender.Change, error) {
 	if serverSide {
 		// Resolve the stage's conflictPolicy/force exactly as a reconcile would,
 		// so the dry-run is faithful: without it a force/Recreate stage would
@@ -364,7 +383,7 @@ func stageChanges(ctx context.Context, applier *apply.Applier, c client.Client, 
 			}
 			ch = resolved
 		}
-		entries, err := applier.Diff(ctx, ss.Name, ss.Namespace, objects, ch)
+		entries, err := applier.DiffPending(ctx, ss.Name, ss.Namespace, objects, ch, pending)
 		if err != nil {
 			return nil, err
 		}
@@ -382,13 +401,13 @@ func stageChanges(ctx context.Context, applier *apply.Applier, c client.Client, 
 		}
 		return out, nil
 	}
-	return clientSideChanges(ctx, c, stage, objects)
+	return clientSideChanges(ctx, c, stage, objects, pending)
 }
 
 // clientSideChanges compares each rendered object against its live counterpart
 // without a dry-run apply. Less faithful — it cannot show mutating-webhook or
 // apiserver-defaulting effects — but needs only read access.
-func clientSideChanges(ctx context.Context, c client.Client, stage string, objects []*unstructured.Unstructured) ([]diffrender.Change, error) {
+func clientSideChanges(ctx context.Context, c client.Client, stage string, objects []*unstructured.Unstructured, pending apply.PendingScope) ([]diffrender.Change, error) {
 	out := make([]diffrender.Change, 0, len(objects))
 	for _, obj := range objects {
 		live := &unstructured.Unstructured{}
@@ -396,7 +415,7 @@ func clientSideChanges(ctx context.Context, c client.Client, stage string, objec
 		err := c.Get(ctx, client.ObjectKeyFromObject(obj), live)
 		ch := diffrender.Change{Stage: stage, GVK: obj.GroupVersionKind(), Namespace: obj.GetNamespace(), Name: obj.GetName(), After: obj}
 		switch {
-		case apierrors.IsNotFound(err):
+		case apierrors.IsNotFound(err), pending.Covers(obj, err):
 			ch.Kind = diffrender.ChangeCreate
 		case err != nil:
 			return nil, err
