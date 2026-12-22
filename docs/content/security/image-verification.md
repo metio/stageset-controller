@@ -64,8 +64,10 @@ An authority is one accepted signer — set exactly one of `keyless` or `key`:
 
 Between rendering a stage's objects and applying them, the controller:
 
-1. Extracts every container image from the rendered pod specs (`Pod`, `Deployment`,
-   `StatefulSet`, `DaemonSet`, `ReplicaSet`, `Job`, `CronJob`).
+1. Extracts every container image and every image volume's reference
+   (`volumes[].image.reference`) from the rendered pod specs (`Pod`, `Deployment`,
+   `StatefulSet`, `DaemonSet`, `ReplicaSet`, `ReplicationController`, `Job`,
+   `CronJob`, `PodTemplate`).
 2. Selects the policies whose globs match each image.
 3. Resolves the image to its digest, fetches the Sigstore bundle cosign attaches as an
    OCI referrer, and verifies the signature against the policy's authorities and the
@@ -121,7 +123,8 @@ By default an image that matches no policy applies unchanged — verification co
 only what a policy names. Pass `--require-image-verification` to the controller to flip
 that to deny-by-default: an image no policy governs holds its stage under
 `ImageUnverified`, so a new registry cannot ship unverified because a policy for it was
-forgotten.
+forgotten. A `PodTemplate` is held the same way although it creates no pods: its
+images are what a controller reading it runs.
 
 ## Break glass
 

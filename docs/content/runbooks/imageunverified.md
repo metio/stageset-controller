@@ -11,8 +11,8 @@ anything. The Message names the failing image and the policy that rejected it.
 
 ## Cause
 
-Before a stage applies its objects, the controller verifies every container image they
-reference against the cluster [`ImageVerificationPolicy`](/security/image-verification/)
+Before a stage applies its objects, the controller verifies every container and
+image-volume image they reference against the cluster [`ImageVerificationPolicy`](/security/image-verification/)
 resources — signature (cosign keyless identity or public key) and any required
 attestations (SLSA provenance, SBOM, a fresh scan). The stage is held because an image:
 
