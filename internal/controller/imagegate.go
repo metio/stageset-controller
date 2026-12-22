@@ -17,9 +17,9 @@ import (
 const eventReasonImageVerificationSkipped = "ImageVerificationSkipped"
 
 // verifyStageImages is the image-verification gate: before a stage applies its
-// rendered objects, it verifies every container image they reference against the
-// cluster ImageVerificationPolicies and pins each verified image to its digest (so a
-// tag can't be swapped before apply). A verification failure — or, under
+// rendered objects, it verifies every container and image-volume image they
+// reference against the cluster ImageVerificationPolicies and pins each verified
+// image to its digest (so a tag can't be swapped before apply). A verification failure — or, under
 // --require-image-verification, an image no policy governs — returns an error, so
 // failStage holds the stage under ReasonImageUnverified before anything is applied.
 // The break-glass annotation bypasses the gate for one reconcile and emits a Warning

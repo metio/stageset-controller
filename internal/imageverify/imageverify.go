@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: The stageset-controller Authors
 // SPDX-License-Identifier: 0BSD
 
-// Package imageverify extracts the container images a stage's rendered objects
-// reference, matches them against cluster ImageVerificationPolicies, and verifies
-// them through a pluggable Verifier — so a stage never applies an unverified image.
+// Package imageverify extracts the images a stage's rendered objects reference
+// (of containers and image volumes), matches them against cluster
+// ImageVerificationPolicies, and verifies them through a pluggable Verifier — so a
+// stage never applies an unverified image.
 // The verification engine (sigstore-go) lives behind the Verifier interface; this
 // package's core — extraction, glob matching, policy selection — is dependency-free
 // and pure.
@@ -34,8 +35,8 @@ type Verifier interface {
 // operator sees it, so a deliberate override is never silent.
 const SkipAnnotation = "stages.metio.wtf/skip-image-verification"
 
-// VerifyAndPin verifies every container image objects reference against policies
-// and rewrites each verified image to the digest it verified, in place. With no
+// VerifyAndPin verifies every container and image-volume image objects reference
+// against policies and rewrites each verified image to the digest it verified, in place. With no
 // policies and require unset there is nothing to enforce. An image no policy
 // governs fails only under require, and not when a policy exempted it by Skip; a
 // Skip in one policy never excuses an image from another policy that governs it.
@@ -68,9 +69,10 @@ func VerifyAndPin(ctx context.Context, v Verifier, policies []stagesv1.ImageVeri
 	return PinImages(objects, pins)
 }
 
-// ExtractImages returns the deduplicated, sorted set of container images referenced
-// by the pod specs in objects, across the standard workload kinds. Images inside
-// opaque CRD fields are not seen — the gate covers kinds carrying a real PodSpec.
+// ExtractImages returns the deduplicated, sorted set of images referenced by the
+// pod specs in objects — container, init and ephemeral container images and image
+// volume references — across the core kinds that carry a PodSpec. Images inside opaque CRD
+// fields are not seen.
 func ExtractImages(objects []*unstructured.Unstructured) []string {
 	seen := map[string]bool{}
 	var out []string
@@ -86,83 +88,95 @@ func ExtractImages(objects []*unstructured.Unstructured) []string {
 	return out
 }
 
-// PinImages rewrites every container image in objects that appears as a key in pins
-// to its pinned value (name@digest), so the applied manifest is byte-pinned to what
-// was verified — a tag can't be swapped between the check and the apply.
+// PinImages rewrites every image in objects — of containers and image volumes —
+// that appears as a key in pins to its pinned value (name@digest), so the applied
+// manifest is byte-pinned to what was verified — a tag can't be swapped between the
+// check and the apply.
 func PinImages(objects []*unstructured.Unstructured, pins map[string]string) error {
 	if len(pins) == 0 {
 		return nil
 	}
 	for _, o := range objects {
-		base := podSpecPath(o.GetKind())
-		if base == nil {
-			continue
-		}
-		for _, field := range []string{"containers", "initContainers", "ephemeralContainers"} {
-			path := append(append([]string{}, base...), field)
-			list, found, err := unstructured.NestedSlice(o.Object, path...)
-			if !found || err != nil {
-				continue
+		err := visitImages(o, func(ref string) string {
+			if pinned, ok := pins[ref]; ok {
+				return pinned
 			}
-			changed := false
-			for i := range list {
-				m, ok := list[i].(map[string]any)
-				if !ok {
-					continue
-				}
-				img, ok := m["image"].(string)
-				if !ok {
-					continue
-				}
-				if pinned, ok := pins[img]; ok && pinned != img {
-					m["image"] = pinned
-					list[i] = m
-					changed = true
-				}
-			}
-			if changed {
-				if err := unstructured.SetNestedSlice(o.Object, list, path...); err != nil {
-					return err
-				}
-			}
+			return ref
+		})
+		if err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
 func imagesInObject(o *unstructured.Unstructured) []string {
+	var imgs []string
+	_ = visitImages(o, func(ref string) string {
+		imgs = append(imgs, ref)
+		return ref
+	})
+	return imgs
+}
+
+// visitImages calls visit with every image reference in o's pod spec — each
+// container, init container and ephemeral container image and each image volume's
+// reference — and stores the value visit returns in its place when it differs.
+// Elements of an unexpected shape are skipped, and a list is written back only when
+// one of its elements changed.
+func visitImages(o *unstructured.Unstructured, visit func(ref string) string) error {
 	base := podSpecPath(o.GetKind())
 	if base == nil {
 		return nil
 	}
-	var imgs []string
-	for _, field := range []string{"containers", "initContainers", "ephemeralContainers"} {
+	for _, field := range []string{"containers", "initContainers", "ephemeralContainers", "volumes"} {
 		path := append(append([]string{}, base...), field)
 		list, found, err := unstructured.NestedSlice(o.Object, path...)
 		if !found || err != nil {
 			continue
 		}
-		for _, c := range list {
-			m, ok := c.(map[string]any)
+		changed := false
+		for i := range list {
+			m, ok := list[i].(map[string]any)
 			if !ok {
 				continue
 			}
-			if img, ok := m["image"].(string); ok {
-				imgs = append(imgs, img)
+			holder, key := m, "image"
+			if field == "volumes" {
+				if holder, ok = m["image"].(map[string]any); !ok {
+					continue
+				}
+				key = "reference"
+			}
+			ref, ok := holder[key].(string)
+			if !ok {
+				continue
+			}
+			if next := visit(ref); next != ref {
+				holder[key] = next
+				changed = true
+			}
+		}
+		if changed {
+			if err := unstructured.SetNestedSlice(o.Object, list, path...); err != nil {
+				return err
 			}
 		}
 	}
-	return imgs
+	return nil
 }
 
 // podSpecPath returns the object-relative path to the PodSpec for a workload kind,
-// or nil for a kind that carries none.
+// or nil for a kind that carries none. A PodTemplate creates no pods, yet its
+// images are what a controller reading it runs, so it is gated like a workload.
 func podSpecPath(kind string) []string {
 	switch kind {
 	case "Pod":
 		return []string{"spec"}
-	case "Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job":
+	case "Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "ReplicationController", "Job":
 		return []string{"spec", "template", "spec"}
+	case "PodTemplate":
+		return []string{"template", "spec"}
 	case "CronJob":
 		return []string{"spec", "jobTemplate", "spec", "template", "spec"}
 	default:
