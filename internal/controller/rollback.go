@@ -132,7 +132,7 @@ func snapshotStages(ss *stagesv1.StageSet, resolved []artifact.ResolvedArtifact,
 // apiserver blip on re-apply) so the caller backs off and retries rather than
 // reporting a terminal PreviousRevisionUnavailable for something that can heal.
 // A genuinely terminal rollback failure comes back as (reason, msg, nil).
-func (r *StageSetReconciler) attemptRollback(ctx context.Context, ss *stagesv1.StageSet, runtimes map[string]*stageRuntime, fetcher *artifact.Fetcher, recorder *stageinv.Recorder) (reason, msg string, err error) {
+func (r *StageSetReconciler) attemptRollback(ctx context.Context, ss *stagesv1.StageSet, runtimes map[string]*stageRuntime, fetcher *artifact.Fetcher, recorder *stageinv.Recorder, recorded map[string][]inventory.ObjectRef) (reason, msg string, err error) {
 	snap := ss.Status.LastAppliedSnapshot
 	if len(snap) == 0 {
 		return "", "", nil // no snapshot (e.g. the first run failed): nothing to roll back to
@@ -185,20 +185,19 @@ func (r *StageSetReconciler) attemptRollback(ctx context.Context, ss *stagesv1.S
 			return ReasonPreviousRevisionUnavailable,
 				fmt.Sprintf("cannot roll back stage %q: re-applying the previous revision failed (%v)", ref.Stage, aerr), nil
 		}
-		// Rewrite the stage's inventory to the restored object set. The forward
-		// loop records the NEW revision's refs as a write-ahead before VERIFY, so
-		// after a verify failure the inventory names objects that were just rolled
-		// away — leaving the next reconcile's prune to diff against a set that no
-		// longer matches the cluster, orphaning objects the old render dropped.
-		// Recording the rolled-back refs keeps the inventory honest about what is
-		// now live. A failure here is transient (retry the whole rollback).
+		// Record the restored set joined with what the stage already records. The
+		// failed render's objects the restored render lacks are still live, so
+		// they stay recorded until the next completed prune removes them. A
+		// failure here is transient (retry the whole rollback).
 		refs := make([]inventory.ObjectRef, 0, len(objects))
 		for _, o := range objects {
 			refs = append(refs, stageinv.RefOf(o))
 		}
+		refs = unionRefs(refs, recorded[ref.Stage])
 		if werr := recorder.Write(ctx, ss, ref.Stage, positions[ref.Stage], refs); werr != nil {
 			return "", "", fmt.Errorf("rollback: record restored inventory for stage %q: %w", ref.Stage, werr)
 		}
+		recorded[ref.Stage] = refs
 	}
 	return "", "", nil
 }

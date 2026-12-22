@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -655,6 +656,14 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, perr
 	}
 	previousRecords := toInventoryRecords(previousMap)
+	// recorded mirrors what each stage's StageInventory holds during this pass.
+	// Every inventory write of the pass updates it, so the rollback paths read it
+	// from memory rather than through the cached client, which may not yet see
+	// the write-ahead.
+	recorded := make(map[string][]inventory.ObjectRef, len(previousMap))
+	for name, rec := range previousMap {
+		recorded[name] = rec.Refs
+	}
 	// A stage with no stored inventory that status records as previously applied
 	// has lost its inventory (a stray delete, a partial restore) while its
 	// objects are still live. Mark it for best-effort reconstruction from the
@@ -954,7 +963,12 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			// render no longer contains. The prune itself is deferred this pass
 			// (below) — a best-effort rebuild never deletes on the same pass that
 			// guessed the contents.
-			writeRefs := newRefs
+			// The stored set is the union of what the stage already records and the
+			// new render: an object the render dropped stays recorded until a pass
+			// reaches the cross-stage prune, deletes it and narrows the inventory
+			// (narrowInventories). A pass that holds or fails before the prune keeps
+			// it recorded, so the next prune or a deletion still finds it.
+			writeRefs := unionRefs(newRefs, recorded[stage.Name])
 			if needsReconstruct[stage.Name] {
 				// Reconstruction lists the applied objects, which live on the
 				// target cluster (the remote cluster when spec.kubeConfig is set,
@@ -965,13 +979,14 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 					logger.Error(rerr, "stage inventory reconstruction was partial", "stage", stage.Name)
 					partialReconstructStages = append(partialReconstructStages, stage.Name)
 				}
-				writeRefs = unionRefs(newRefs, recovered)
+				writeRefs = unionRefs(writeRefs, recovered)
 				reconstructedStages = append(reconstructedStages, stage.Name)
 			}
 			if werr := recorder.Write(ctx, &ss, stage.Name, i, writeRefs); werr != nil {
 				r.runOnFailure(ctx, &ss, stage, rt.executor, led.doneSet(), record)
 				return r.failStage(ctx, patchHelper, &ss, stage.Name, "record inventory", werr, stageStatuses, led)
 			}
+			recorded[stage.Name] = writeRefs
 
 			// Verify readiness: see verifyStage for the gates and the bound they
 			// share.
@@ -1126,7 +1141,7 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 				} else if promoState != nil && promoState.EventCheck != "" {
 					cause = fmt.Sprintf("event check %q", promoState.EventCheck)
 				}
-				reverted, ok, why, rerr := r.rollbackStageToSnapshot(ctx, &ss, stage, i, rt.applier, fetcher, recorder)
+				reverted, ok, why, rerr := r.rollbackStageToSnapshot(ctx, &ss, stage, i, rt.applier, fetcher, recorder, recorded)
 				if rerr != nil {
 					// Transient revert failure: back off. Not a stage failure — the
 					// sentinel keeps the handler from also running attemptRollback.
@@ -1275,7 +1290,7 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		// errHoldForProgress handler above returns before it.
 		if ss.Spec.RollbackOnFailure {
 			rbCtx, rbSpan := observability.Tracer().Start(ctx, "stageset.rollback")
-			rbReason, rbMsg, rbErr := r.attemptRollback(rbCtx, &ss, runtimes, fetcher, recorder)
+			rbReason, rbMsg, rbErr := r.attemptRollback(rbCtx, &ss, runtimes, fetcher, recorder, recorded)
 			if rbErr != nil {
 				// Transient rollback failure (store outage, apiserver blip).
 				// The stage failure status is already written; back off and
@@ -1392,6 +1407,7 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			// exists. publishStageReady only refreshes current status.Stages.
 			metrics.DeleteStageReadyForStage(ss.Namespace, ss.Name, removed.Name)
 		}
+		r.narrowInventories(ctx, recorder, &ss, desiredRecords, recorded)
 	}
 
 	ss.Status.LastAppliedRevisions = applied
@@ -2091,11 +2107,28 @@ func (r *StageSetReconciler) reconcileDelete(ctx context.Context, ss *stagesv1.S
 		specStages[ss.Spec.Stages[i].Name] = &ss.Spec.Stages[i]
 	}
 	prune := stagePruneByName(ss)
+	// An object a prune:false stage records is kept even when another stage
+	// records it too, as it is when a pass moved it into that stage and stopped
+	// before the prune narrowed the source stage.
+	kept := map[string]struct{}{}
+	for name, rec := range records {
+		if allowed, known := prune[name]; known && !allowed {
+			for _, ref := range rec.Refs {
+				kept[ref.ID()] = struct{}{}
+			}
+		}
+	}
 	for _, stage := range stagesByPositionDesc(records) {
 		if allowed, known := prune[stage]; known && !allowed {
 			continue // prune:false: objects orphaned deliberately
 		}
 		refs := records[stage].Refs
+		if len(kept) > 0 {
+			refs = slices.DeleteFunc(slices.Clone(refs), func(ref inventory.ObjectRef) bool {
+				_, ok := kept[ref.ID()]
+				return ok
+			})
+		}
 		if len(refs) == 0 {
 			continue
 		}
@@ -2872,4 +2905,43 @@ func groupOf(apiVersion string) string {
 		return before
 	}
 	return ""
+}
+
+// narrowInventories shrinks each stage's StageInventory to the pass's render
+// once the cross-stage prune has deleted what the render dropped. Stages whose
+// stored set already matches cost no write. A failed write leaves a superset
+// of the stage's live objects recorded, which the next pass prunes and narrows
+// again, so it is logged and does not fail the pass.
+func (r *StageSetReconciler) narrowInventories(ctx context.Context, recorder *stageinv.Recorder, ss *stagesv1.StageSet, desired []inventory.StageRecord, recorded map[string][]inventory.ObjectRef) {
+	for _, rec := range desired {
+		if sameRefIDs(rec.Entries, recorded[rec.Name]) {
+			continue
+		}
+		if err := recorder.Write(ctx, ss, rec.Name, rec.Position, rec.Entries); err != nil {
+			log.FromContext(ctx).Error(err, "narrow stage inventory after prune", "stage", rec.Name)
+			continue
+		}
+		recorded[rec.Name] = rec.Entries
+	}
+}
+
+// sameRefIDs reports whether a and b name the same set of objects, ignoring
+// order, duplicates and versions.
+func sameRefIDs(a, b []inventory.ObjectRef) bool {
+	ids := make(map[string]bool, len(a))
+	for _, ref := range a {
+		ids[ref.ID()] = false
+	}
+	for _, ref := range b {
+		if _, ok := ids[ref.ID()]; !ok {
+			return false
+		}
+		ids[ref.ID()] = true
+	}
+	for _, seen := range ids {
+		if !seen {
+			return false
+		}
+	}
+	return true
 }

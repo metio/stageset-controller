@@ -16,6 +16,7 @@ import (
 
 	stagesv1 "github.com/metio/stageset-controller/api/v1"
 	"github.com/metio/stageset-controller/internal/artifact"
+	"github.com/metio/stageset-controller/internal/inventory"
 	"github.com/metio/stageset-controller/internal/stageinv"
 )
 
@@ -111,7 +112,7 @@ func TestAttemptRollback_StoreSurvivesProducerGC(t *testing.T) {
 	// A fetcher that would fail (the producer is "gone"); it must not be reached.
 	deadFetcher := &artifact.Fetcher{HTTPClient: http.DefaultClient, URLValidator: artifact.PermissiveHTTPURL, IPValidator: artifact.PermissiveIP}
 
-	if reason, msg, err := r.attemptRollback(context.Background(), ss, runtimes, deadFetcher, recorder); err != nil || reason != "" {
+	if reason, msg, err := r.attemptRollback(context.Background(), ss, runtimes, deadFetcher, recorder, map[string][]inventory.ObjectRef{}); err != nil || reason != "" {
 		t.Fatalf("store should make rollback succeed despite producer GC, got reason=%q msg=%q err=%v", reason, msg, err)
 	}
 	if !cmExists(t, c, ns, "restored") {

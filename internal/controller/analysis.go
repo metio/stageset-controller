@@ -171,7 +171,7 @@ func rollbackAborted(ss *stagesv1.StageSet, stage *stagesv1.Stage, prior stagesv
 // terms — no snapshot was recorded, the revision is no longer fetchable, its
 // images no longer verify — so the caller's event names the actual obstacle
 // instead of guessing at the most common one.
-func (r *StageSetReconciler) rollbackStageToSnapshot(ctx context.Context, ss *stagesv1.StageSet, stage *stagesv1.Stage, position int, applier *apply.Applier, fetcher *artifact.Fetcher, recorder *stageinv.Recorder) (revision string, ok bool, why string, err error) {
+func (r *StageSetReconciler) rollbackStageToSnapshot(ctx context.Context, ss *stagesv1.StageSet, stage *stagesv1.Stage, position int, applier *apply.Applier, fetcher *artifact.Fetcher, recorder *stageinv.Recorder, recorded map[string][]inventory.ObjectRef) (revision string, ok bool, why string, err error) {
 	var ref *stagesv1.StageArtifactRef
 	for i := range ss.Status.LastAppliedSnapshot {
 		if ss.Status.LastAppliedSnapshot[i].Stage == stage.Name {
@@ -203,8 +203,12 @@ func (r *StageSetReconciler) rollbackStageToSnapshot(ctx context.Context, ss *st
 	for _, o := range objects {
 		refs = append(refs, stageinv.RefOf(o))
 	}
+	// The failed render's objects the snapshot lacks are still live, so they
+	// stay recorded until a completed prune removes them.
+	refs = unionRefs(refs, recorded[stage.Name])
 	if werr := recorder.Write(ctx, ss, stage.Name, position, refs); werr != nil {
 		return "", false, "", werr
 	}
+	recorded[stage.Name] = refs
 	return ref.Revision, true, "", nil
 }

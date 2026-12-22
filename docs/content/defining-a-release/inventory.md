@@ -19,6 +19,13 @@ render against that record and prunes the objects that dropped out, honoring
 walks the stages in reverse, so a later stage's objects are removed before the
 earlier stages they depend on.
 
+An object a revision drops stays in its stage's inventory until a reconcile
+applies every stage and prunes it. A rollout that holds or fails part-way, or is
+rolled back, keeps the object recorded, and the next reconcile that completes or
+the deletion of the StageSet removes it. During a held rollout
+`kubectl get stageinventory` can therefore list more entries than the current
+render contains.
+
 Large stages are **sharded**: once a stage's inventory passes `--inventory-shard-cap`
 entries (default `5000`), it is split across multiple `StageInventory` objects so a
 single object never grows unbounded. Sharding is automatic; the cap is a tuning
