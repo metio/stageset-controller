@@ -830,13 +830,19 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 				r.event(&ss, corev1.EventTypeWarning, eventReasonLedgerAnchorUnreadable,
 					fmt.Sprintf("stage %q action %q: completionAnchor unreadable; retaining the completion (grant the stage's ServiceAccount read on the anchor kind)", stage.Name, name))
 			}
-			if dropCompletions(lifetimeLedger, stage.Name, gate.Invalidated) {
-				if uerr := r.Status().Update(ctx, lifetimeLedger); uerr != nil {
+			if lifetimeLedger != nil && len(gate.Invalidated) > 0 {
+				var dropped bool
+				if uerr := r.updateLedgerStatus(ctx, lifetimeLedger, func(l *stagesv1.StageLedger) bool {
+					dropped = dropCompletions(l, stage.Name, gate.Invalidated)
+					return dropped
+				}); uerr != nil {
 					return r.failStage(ctx, patchHelper, &ss, stage.Name, "invalidate lifetime completion", uerr, stageStatuses, led)
 				}
-				for _, name := range gate.Invalidated {
-					r.event(&ss, corev1.EventTypeNormal, eventReasonLedgerInvalidated,
-						fmt.Sprintf("stage %q action %q: completionAnchor witness is gone; the scope: Lifetime action will run again", stage.Name, name))
+				if dropped {
+					for _, name := range gate.Invalidated {
+						r.event(&ss, corev1.EventTypeNormal, eventReasonLedgerInvalidated,
+							fmt.Sprintf("stage %q action %q: completionAnchor witness is gone; the scope: Lifetime action will run again", stage.Name, name))
+					}
 				}
 			}
 
