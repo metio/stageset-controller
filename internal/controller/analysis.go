@@ -164,14 +164,16 @@ func rollbackAborted(ss *stagesv1.StageSet, stage *stagesv1.Stage, prior stagesv
 
 // rollbackStageToSnapshot reverts a single stage to its last-good revision from
 // status.lastAppliedSnapshot, reusing the rollback render+apply helper. It is
-// scoped to this stage only — earlier promoted stages are untouched. The returned
+// scoped to this stage only — earlier promoted stages are untouched. It deletes
+// what the failing revision added to the stage unless another spec stage claims
+// it or the stage has prune: false, and records the restored refs. The returned
 // revision is the last-good one now live, for the stage status.
 //
 // When the revert cannot happen, ok is false and why explains it in operator
 // terms — no snapshot was recorded, the revision is no longer fetchable, its
 // images no longer verify — so the caller's event names the actual obstacle
 // instead of guessing at the most common one.
-func (r *StageSetReconciler) rollbackStageToSnapshot(ctx context.Context, ss *stagesv1.StageSet, stage *stagesv1.Stage, position int, applier *apply.Applier, fetcher *artifact.Fetcher, recorder *stageinv.Recorder) (revision string, ok bool, why string, err error) {
+func (r *StageSetReconciler) rollbackStageToSnapshot(ctx context.Context, ss *stagesv1.StageSet, stage *stagesv1.Stage, position int, applier *apply.Applier, fetcher *artifact.Fetcher, recorder *stageinv.Recorder, scope rollbackScope) (revision string, ok bool, why string, err error) {
 	var ref *stagesv1.StageArtifactRef
 	for i := range ss.Status.LastAppliedSnapshot {
 		if ss.Status.LastAppliedSnapshot[i].Stage == stage.Name {
@@ -202,6 +204,20 @@ func (r *StageSetReconciler) rollbackStageToSnapshot(ctx context.Context, ss *st
 	refs := make([]inventory.ObjectRef, 0, len(objects))
 	for _, o := range objects {
 		refs = append(refs, stageinv.RefOf(o))
+	}
+	// Track the union before deleting, as attemptRollback does, then delete what
+	// the failing revision added that no other spec stage claims, and narrow the
+	// inventory to the restored refs.
+	if werr := recorder.Write(ctx, ss, stage.Name, position, unionRefs(refs, scope.tracked(stage.Name))); werr != nil {
+		return "", false, "", werr
+	}
+	if scope.deferPrune {
+		return ref.Revision, true, "", nil
+	}
+	if prune := rollbackPrunes(ss, scope, map[string][]inventory.ObjectRef{stage.Name: refs}, stage.Name)[stage.Name]; len(prune) > 0 {
+		if _, derr := applier.Delete(ctx, ss.Name, ss.Namespace, stageinv.Objects(prune)); derr != nil {
+			return "", false, "", derr
+		}
 	}
 	if werr := recorder.Write(ctx, ss, stage.Name, position, refs); werr != nil {
 		return "", false, "", werr
