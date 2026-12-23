@@ -15,6 +15,7 @@ import (
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	stagesv1 "github.com/metio/stageset-controller/api/v1"
@@ -83,9 +84,12 @@ func isLifetimeAction(ss *stagesv1.StageSet, stage, action string) bool {
 // there is neither a ledger nor any Lifetime action — the common case, which
 // touches no extra API objects. The created ledger carries NO ownerReference:
 // it must survive the StageSet's deletion (retain-always).
+//
+// The read goes past the cache: a ledger that lags the previous run's completion
+// would let the gate run a once-ever action again.
 func (r *StageSetReconciler) loadLifetimeLedger(ctx context.Context, ss *stagesv1.StageSet) (*stagesv1.StageLedger, error) {
 	var ledger stagesv1.StageLedger
-	err := r.Get(ctx, types.NamespacedName{Namespace: ss.Namespace, Name: ss.Name}, &ledger)
+	err := r.graphReader().Get(ctx, types.NamespacedName{Namespace: ss.Namespace, Name: ss.Name}, &ledger)
 	if err == nil {
 		return &ledger, nil
 	}
@@ -180,6 +184,36 @@ func (r *StageSetReconciler) reconcileBaselineCondition(ss *stagesv1.StageSet, l
 	return changed
 }
 
+// updateLedgerStatus applies mutate to a fresh read of the ledger and persists
+// its status, starting over from another fresh read when a concurrent writer
+// wins. mutate reports whether it changed anything; when it did not, nothing is
+// written. On success ledger holds the current object, so later stages gate on
+// it and record into it.
+//
+// The caller's copy is never written back: completedActions is an atomic list,
+// so a stale copy would revive completions stagesetctl reset-ledger removed and
+// drop the ones another writer added. mutate may run several times and must
+// carry no side effects beyond the object it is given.
+func (r *StageSetReconciler) updateLedgerStatus(ctx context.Context, ledger *stagesv1.StageLedger, mutate func(*stagesv1.StageLedger) bool) error {
+	key := client.ObjectKeyFromObject(ledger)
+	var fresh stagesv1.StageLedger
+	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		fresh = stagesv1.StageLedger{}
+		if err := r.graphReader().Get(ctx, key, &fresh); err != nil {
+			return err
+		}
+		if !mutate(&fresh) {
+			return nil
+		}
+		return r.Status().Update(ctx, &fresh)
+	})
+	if err != nil {
+		return err
+	}
+	fresh.DeepCopyInto(ledger)
+	return nil
+}
+
 // recordLifetimeCompletion appends an Executed completion for (stage, action)
 // and persists it immediately, before the next action runs — narrowing the
 // crash window between a destructive bootstrap's side effect and its record as
@@ -219,6 +253,16 @@ func (r *StageSetReconciler) recordLifetimeCompletion(ctx context.Context, stage
 			UID:        string(obj.GetUID()),
 		}
 	}
-	ledger.Status.CompletedActions = append(ledger.Status.CompletedActions, completion)
-	return r.Status().Update(ctx, ledger)
+	err := r.updateLedgerStatus(ctx, ledger, func(l *stagesv1.StageLedger) bool {
+		if l.IsCompleted(stage, action) {
+			return false
+		}
+		l.Status.CompletedActions = append(l.Status.CompletedActions, completion)
+		return true
+	})
+	if err != nil {
+		return fmt.Errorf("action %q/%q ran, but its completion could not be recorded in StageLedger %s/%s; the next reconcile runs it again unless it is recorded (stagesetctl baseline %s --stage %s --action %s): %w",
+			stage, action, ledger.Namespace, ledger.Name, ledger.Name, stage, action, err)
+	}
+	return nil
 }
