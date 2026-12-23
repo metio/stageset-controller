@@ -6,6 +6,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -21,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	stagesv1 "github.com/metio/stageset-controller/api/v1"
+	"github.com/metio/stageset-controller/internal/actions"
 	"github.com/metio/stageset-controller/internal/artifact"
 )
 
@@ -629,6 +631,8 @@ func TestFailReason(t *testing.T) {
 	t.Parallel()
 	plain := errors.New("boom")
 	forbidden := apierrors.NewForbidden(schema.GroupResource{Resource: "stagesets"}, "n", errors.New("no"))
+	unverified := fmt.Errorf("action %q: %w: %w", "a", actions.ErrImageUnverified, plain)
+	unverifiedForbidden := fmt.Errorf("action %q: %w: %w", "a", actions.ErrImageUnverified, forbidden)
 	cases := []struct {
 		name     string
 		op       string
@@ -641,6 +645,11 @@ func TestFailReason(t *testing.T) {
 		{"dirty halts", opMigrationDirty, plain, ReasonMigrationDirty, true},
 		{"rbac beats migration op", opMigration, forbidden, ReasonRBACDenied, true},
 		{"rbac beats dirty op", opMigrationDirty, forbidden, ReasonRBACDenied, true},
+		{"image gate in a stage action", "pre-action", unverified, ReasonImageUnverified, true},
+		{"image gate beats migration op", opMigration, unverified, ReasonImageUnverified, true},
+		{"image gate beats dirty migration", opMigrationDirty, unverified, ReasonImageUnverified, true},
+		{"image gate beats dirty action", opActionDirty, unverified, ReasonImageUnverified, true},
+		{"rbac beats image gate", "pre-action", unverifiedForbidden, ReasonRBACDenied, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

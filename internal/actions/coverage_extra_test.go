@@ -129,6 +129,7 @@ type stubApplier struct {
 	called  int32
 	gotWait bool
 	gotN    int
+	got     []*unstructured.Unstructured
 	err     error
 }
 
@@ -136,6 +137,7 @@ func (s *stubApplier) Apply(_ context.Context, objects []*unstructured.Unstructu
 	atomic.AddInt32(&s.called, 1)
 	s.gotWait = wait
 	s.gotN = len(objects)
+	s.got = objects
 	return s.err
 }
 

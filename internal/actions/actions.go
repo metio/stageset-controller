@@ -58,6 +58,9 @@ var (
 	// transient 4xx codes (408 Request Timeout, 429 Too Many Requests) are NOT
 	// wrapped in this sentinel, so they keep retrying like 5xx.
 	ErrHTTPClientStatus = errors.New("action url returned a client error")
+	// ErrImageUnverified reports an action whose rendered objects failed the
+	// image-verification gate. Terminal: the same render fails the same way.
+	ErrImageUnverified = errors.New("action image verification failed")
 )
 
 const maxResponseBytes = 1 << 16 // bound the action response body we drain
@@ -92,6 +95,16 @@ type Executor struct {
 	// optionally waits for readiness). nil makes apply actions fail-closed.
 	// The seam keeps this package free of internal/apply.
 	Applier ManifestApplier
+	// ImageGate verifies the images of the objects job and apply actions render
+	// before any of them is written. nil disables verification.
+	ImageGate ImageGate
+}
+
+// ImageGate verifies the container images of objects an action is about to
+// create or apply, and may rewrite each verified image to its digest in place.
+// The seam keeps this package free of internal/imageverify.
+type ImageGate interface {
+	VerifyImages(ctx context.Context, action string, objects []*unstructured.Unstructured) error
 }
 
 // ManifestApplier server-side-applies built manifests and, when wait is set,
@@ -142,7 +155,8 @@ func (e *Executor) exec(ctx context.Context, ns string, a *stagesv1.Action) erro
 		// forbidden address is steady-state too — the DNS record, not transient
 		// load, is the cause. A deterministic 4xx (malformed/unauthorized
 		// request) is terminal as well: the same request returns the same status.
-		if errors.Is(err, ErrActionUnsupported) || errors.Is(err, ErrForbiddenHost) || errors.Is(err, ErrForbiddenAddress) || errors.Is(err, ErrHTTPClientStatus) {
+		// A render the image gate refused is refused again.
+		if errors.Is(err, ErrActionUnsupported) || errors.Is(err, ErrForbiddenHost) || errors.Is(err, ErrForbiddenAddress) || errors.Is(err, ErrHTTPClientStatus) || errors.Is(err, ErrImageUnverified) {
 			return err
 		}
 		if attempt == retries {
@@ -166,7 +180,7 @@ func (e *Executor) dispatch(ctx context.Context, ns string, a *stagesv1.Action) 
 	case a.Wait != nil:
 		return e.wait(ctx, ns, a.Wait)
 	case a.Job != nil:
-		return e.job(ctx, ns, a.Job)
+		return e.job(ctx, ns, a.Name, a.Job)
 	case a.Delete != nil:
 		return e.deleteObject(ctx, ns, a.Delete)
 	case a.Apply != nil:
@@ -174,6 +188,19 @@ func (e *Executor) dispatch(ctx context.Context, ns string, a *stagesv1.Action) 
 	default:
 		return errors.New("action sets no verb")
 	}
+}
+
+// gateImages runs the image gate over everything an action rendered. Callers run
+// it once over the whole slice before their first write, so a refused image
+// leaves nothing of the action behind.
+func (e *Executor) gateImages(ctx context.Context, action string, objects []*unstructured.Unstructured) error {
+	if e.ImageGate == nil {
+		return nil
+	}
+	if err := e.ImageGate.VerifyImages(ctx, action, objects); err != nil {
+		return fmt.Errorf("%w: %w", ErrImageUnverified, err)
+	}
+	return nil
 }
 
 // applyManifests resolves, fetches, and builds the action's artifact, then
@@ -196,6 +223,9 @@ func (e *Executor) applyManifests(ctx context.Context, ns string, a *stagesv1.Ac
 	objects, err := build.Build(files, build.Options{Path: ap.Path}, nil)
 	if err != nil {
 		return fmt.Errorf("build apply manifests: %w", err)
+	}
+	if err := e.gateImages(ctx, a.Name, objects); err != nil {
+		return err
 	}
 	timeout := 5 * time.Minute
 	if a.Timeout != nil {
@@ -441,10 +471,10 @@ func foldLastErr(timeoutErr, lastErr error) error {
 	return fmt.Errorf("%w (last error: %v)", timeoutErr, lastErr)
 }
 
-// job renders Job objects from an ExternalArtifact, applies them with a
-// run-scoped name suffix derived from the artifact revision, awaits completion,
-// then garbage-collects them.
-func (e *Executor) job(ctx context.Context, ns string, j *stagesv1.JobAction) error {
+// job renders Job objects from an ExternalArtifact, verifies their images, applies
+// them with a run-scoped name suffix derived from the artifact revision, awaits
+// completion, then garbage-collects them.
+func (e *Executor) job(ctx context.Context, ns, action string, j *stagesv1.JobAction) error {
 	if e.Resolver == nil || e.Fetcher == nil {
 		return fmt.Errorf("%w: job actions require a resolver and fetcher", ErrActionUnsupported)
 	}
@@ -459,6 +489,9 @@ func (e *Executor) job(ctx context.Context, ns string, j *stagesv1.JobAction) er
 	objects, err := build.Build(files, build.Options{Path: j.Path}, nil)
 	if err != nil {
 		return fmt.Errorf("build job manifests: %w", err)
+	}
+	if err := e.gateImages(ctx, action, objects); err != nil {
+		return err
 	}
 
 	// Bound an unbounded action context so a hung job cannot block forever.
