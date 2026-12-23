@@ -48,10 +48,12 @@ func substitutionDigest(vars map[string]string) string {
 
 // RollbackStore is the opt-in external store (e.g. S3/OCI) for the rendered
 // output of successful runs. It makes rollback bit-exact and independent of
-// producer retention: the controller pushes each stage's rendered objects on
-// success and pulls them back on rollback, instead of re-fetching the producer
-// artifact. Nil disables it (rollback falls back to re-fetch + re-render). The
-// interface is bytes-only so backends stay free of the Kubernetes API.
+// producer retention: the controller pushes each stage's rendered objects once
+// every stage of the run has applied and verified, and pulls them back on
+// rollback instead of re-fetching the producer artifact. The store never holds
+// the render of a run that failed or is still held. Nil disables it (rollback
+// falls back to re-fetch + re-render). The interface is bytes-only so backends
+// stay free of the Kubernetes API.
 type RollbackStore interface {
 	Put(ctx context.Context, key string, data []byte) error
 	Get(ctx context.Context, key string) (data []byte, found bool, err error)
@@ -85,17 +87,37 @@ func decodeObjects(data []byte) ([]*unstructured.Unstructured, error) {
 	return out, nil
 }
 
-// storeRendered pushes a stage's rendered output to the external store on a
-// successful apply. A store failure is evented, not fatal — the apply already
-// succeeded, and rollback can still fall back to re-fetch.
-func (r *StageSetReconciler) storeRendered(ctx context.Context, ss *stagesv1.StageSet, stage, digest string, objects []*unstructured.Unstructured) {
+// renderedStage is one stage's encoded render, held until the run it belongs to
+// has succeeded.
+type renderedStage struct {
+	stage, digest string
+	data          []byte
+}
+
+// encodeRendered captures a stage's rendered output as applied. An encoding
+// failure is evented, not fatal, and reports false: rollback can still fall back
+// to re-fetch.
+func (r *StageSetReconciler) encodeRendered(ss *stagesv1.StageSet, stage, digest string, objects []*unstructured.Unstructured) (renderedStage, bool) {
 	data, err := encodeObjects(objects)
 	if err != nil {
 		r.event(ss, corev1.EventTypeWarning, "RollbackStoreFailed", fmt.Sprintf("encoding stage %q for the rollback store failed: %v", stage, err))
-		return
+		return renderedStage{}, false
 	}
-	if err := r.RollbackStore.Put(ctx, rollbackKey(ss, stage, digest), data); err != nil {
-		r.event(ss, corev1.EventTypeWarning, "RollbackStoreFailed", fmt.Sprintf("storing stage %q in the rollback store failed: %v", stage, err))
+	return renderedStage{stage: stage, digest: digest, data: data}, true
+}
+
+// storeRendered pushes a successful run's rendered output to the external store.
+// It must only be called once every stage of the run has applied, verified and
+// promoted: the key carries the artifact digest, while the render also depends on
+// patches, substitution values and image pins, so writing the render of an
+// unfinished run could replace the last-good one under the same key. A store
+// failure is evented, not fatal — the run already succeeded, and rollback can
+// still fall back to re-fetch.
+func (r *StageSetReconciler) storeRendered(ctx context.Context, ss *stagesv1.StageSet, renders []renderedStage) {
+	for _, rendered := range renders {
+		if err := r.RollbackStore.Put(ctx, rollbackKey(ss, rendered.stage, rendered.digest), rendered.data); err != nil {
+			r.event(ss, corev1.EventTypeWarning, "RollbackStoreFailed", fmt.Sprintf("storing stage %q in the rollback store failed: %v", rendered.stage, err))
+		}
 	}
 }
 
