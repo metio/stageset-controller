@@ -1741,6 +1741,13 @@ func (in *StageSetStatus) DeepCopyInto(out *StageSetStatus) {
 			(*out)[key] = val
 		}
 	}
+	if in.PinnedStageRevisions != nil {
+		in, out := &in.PinnedStageRevisions, &out.PinnedStageRevisions
+		*out = make(map[string]string, len(*in))
+		for key, val := range *in {
+			(*out)[key] = val
+		}
+	}
 	if in.LastAppliedRevisions != nil {
 		in, out := &in.LastAppliedRevisions, &out.LastAppliedRevisions
 		*out = make(map[string]string, len(*in))

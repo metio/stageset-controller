@@ -486,6 +486,9 @@ status:
   lastHandledReconcileAt: "2026-06-15T09:21:04Z"
   lastAttemptedRevisions: { payments/payments-app: sha256:1a2b }
   lastAppliedRevisions:   { payments/payments-app: sha256:1a2b }
+  pinnedStageRevisions:   # per stage; the stage gate opens only at this revision
+    infrastructure: sha256:9f3c
+    production: sha256:1a2b
   version: "2.1.0"
   pendingMigrations: []
   executedMigrations: []

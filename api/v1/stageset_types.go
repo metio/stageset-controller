@@ -1298,6 +1298,13 @@ type StageSetStatus struct {
 	// +optional
 	LastAttemptedRevisions map[string]string `json:"lastAttemptedRevisions,omitempty"`
 
+	// PinnedStageRevisions holds the artifact revision pinned for each stage in
+	// the current or last run, keyed by stage name. It is written before any
+	// stage applies, so a stage whose appliedRevision differs from its pinned
+	// revision has a newer revision pending.
+	// +optional
+	PinnedStageRevisions map[string]string `json:"pinnedStageRevisions,omitempty"`
+
 	// LastAppliedRevisions holds the revisions of the last fully
 	// successful run.
 	// +optional
