@@ -1665,12 +1665,15 @@ const (
 
 // failReason maps a stage operation and its error to a Ready-condition reason and
 // whether the failure is terminal (no controller-runtime backoff). RBAC /
-// missing-CRD errors are terminal regardless of op; a terminal fetch error and a
-// dirty migration halt are terminal; an ordinary migration failure retries.
+// missing-CRD errors and an action the image gate refused are terminal regardless
+// of op; a terminal fetch error and a dirty migration halt are terminal; an
+// ordinary migration failure retries.
 func failReason(op string, cause error) (reason string, terminal bool) {
 	switch {
 	case isPermanentAPIError(cause):
 		return ReasonRBACDenied, true
+	case errors.Is(cause, actions.ErrImageUnverified):
+		return ReasonImageUnverified, true
 	case op == "fetch artifact" && terminalFetchError(cause):
 		return ReasonStageFailed, true
 	case op == opMigration:
@@ -2031,6 +2034,7 @@ func (r *StageSetReconciler) stageRuntime(ctx context.Context, ss *stagesv1.Stag
 			Resolver:     &artifact.Resolver{NoCrossNamespace: r.NoCrossNamespaceRefs},
 			Fetcher:      fetcher,
 			Applier:      &manifestApplier{applier: applier, name: ss.Name, namespace: ss.Namespace},
+			ImageGate:    &actionImageGate{r: r, ss: ss},
 		},
 	}
 	cache[sa] = rt

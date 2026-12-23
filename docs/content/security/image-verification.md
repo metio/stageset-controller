@@ -7,7 +7,8 @@ tags: [security, supply-chain, images, cosign, sigstore]
 Require every container image a rollout deploys to be signed before it reaches the
 cluster. You write a cluster-scoped `ImageVerificationPolicy` that names the images it
 governs and the identities allowed to sign them; the controller verifies each image a
-stage renders and holds the stage if any image fails — nothing unverified is applied.
+stage or a `job`/`apply` [action](/defining-a-release/actions/) renders and holds the
+stage if any image fails — nothing unverified is applied.
 
 Verification is owned by the platform, not the tenant: a `StageSet` author deploys
 without declaring any signing configuration, and the policies that gate their images
@@ -82,6 +83,20 @@ If any governed image fails, the stage is held with `Ready=False` and reason
 `--image-verification-insecure-registry` flags, so a preview shows the pinned image and a
 break-glass apply never writes an unverified tag.
 
+## How actions are gated
+
+`job` and `apply` actions pass the same gate before any of their objects is created,
+wherever they run: `pre`, `post` and `onFailure` actions, `up` and `down` migration
+actions, and `spec.onRollback`. A verified image is pinned to its digest, and
+`--require-image-verification` covers action images too.
+
+An action whose image fails holds the stage under `ImageUnverified`, and the action's
+`retries` do not apply. `onFailure` and `onRollback` actions are best-effort: a refused
+one creates nothing and is reported in a `Warning` event.
+
+`patch` actions are not inspected, so a patch that rewrites an image field is not
+verified.
+
 ## Sign images so they verify
 
 Images must carry a **new-format** Sigstore bundle, which cosign attaches to the image
@@ -132,7 +147,8 @@ the gate for one reconcile by annotating the `StageSet`:
 kubectl annotate stageset acme stages.metio.wtf/skip-image-verification="pipeline outage, INC-1234"
 ```
 
-The bypass records a `Warning` event naming the reason. It is an operator action; a
+The bypass covers the stages and the actions of that reconcile, and records a
+`Warning` event naming the reason for each of them. It is an operator action; a
 tenant editing their own `StageSet` should not hold this power.
 
 ## Air-gapped clusters

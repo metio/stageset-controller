@@ -1,18 +1,20 @@
 ---
 title: ImageUnverified
-description: A stage referenced an image that fails an ImageVerificationPolicy; the stage is held before apply.
+description: A stage or one of its actions referenced an image that fails an ImageVerificationPolicy; the stage is held before apply.
 tags: [runbooks, security, supply-chain, images, troubleshooting]
 ---
 
 ## Symptom
 
-`READY=False`, `REASON=ImageUnverified`. The run halts at the stage before it applies
-anything. The Message names the failing image and the policy that rejected it.
+`READY=False`, `REASON=ImageUnverified`. The run halts before the stage, or the
+`job` or `apply` action, applies anything. The Message names the failing image and the
+policy that rejected it, and the action when an action rendered the image.
 
 ## Cause
 
-Before a stage applies its objects, the controller verifies every container image they
-reference against the cluster [`ImageVerificationPolicy`](/security/image-verification/)
+Before a stage applies its objects, or a `job` or `apply` action creates its own, the
+controller verifies every container image they reference against the cluster
+[`ImageVerificationPolicy`](/security/image-verification/)
 resources — signature (cosign keyless identity or public key) and any required
 attestations (SLSA provenance, SBOM, a fresh scan). The stage is held because an image:
 

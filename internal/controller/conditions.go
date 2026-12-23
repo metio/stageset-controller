@@ -151,10 +151,11 @@ const (
 	// from one that broke, and "eventually converges" from "needs a human".
 	ReasonStageProgressing = "StageProgressing"
 
-	// ReasonImageUnverified: a stage referenced an image that fails an
-	// ImageVerificationPolicy — unsigned, the wrong identity, or missing a required
-	// attestation — or (under --require-image-verification) matches no policy. The
-	// stage is held before apply; nothing unverified is deployed.
+	// ReasonImageUnverified: a stage, or one of its job or apply actions, referenced an
+	// image that fails an ImageVerificationPolicy — unsigned, the wrong identity, or
+	// missing a required attestation — or (under --require-image-verification) matches
+	// no policy. The stage is held before the stage or the action applies; nothing
+	// unverified is deployed.
 	ReasonImageUnverified = "ImageUnverified"
 
 	// ReasonRBACDenied: an apiserver call the reconciler made — resolving a

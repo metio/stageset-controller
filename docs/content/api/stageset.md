@@ -467,6 +467,9 @@ The six operation types — one per Action:
     wait: true                 # block until applied objects report Ready
 ```
 
+The images `job` and `apply` render pass
+[image verification](/security/image-verification/) before anything is created.
+
 See [actions](/defining-a-release/actions/).
 
 ---

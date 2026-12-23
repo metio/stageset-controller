@@ -194,7 +194,9 @@ go test -run=^$ -fuzz=^FuzzName$ -fuzztime=30s ./internal/<pkg>/
     between check and apply. Fail-closed: a failure holds the stage under
     `ReasonImageUnverified` before anything applies; `--require-image-verification`
     adds deny-by-default for ungoverned images; the `stages.metio.wtf/skip-image-verification`
-    annotation is an audited one-reconcile break-glass. Authorities are **keyless**
+    annotation is an audited one-reconcile break-glass. `job` and `apply` actions pass
+    the same gate through the `actions.ImageGate` seam that `stageRuntime` wires, before
+    their first write. Authorities are **keyless**
     (Fulcio cert identity, verified against the Sigstore root) or **key** (a cosign
     public key carried *inline* in the policy — a public key needs no Secret, so the
     controller needs no secret-read privilege; verified against current time, as
