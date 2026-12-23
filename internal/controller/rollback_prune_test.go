@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	stagesv1 "github.com/metio/stageset-controller/api/v1"
+	"github.com/metio/stageset-controller/internal/inventory"
 	"github.com/metio/stageset-controller/internal/stageinv"
 )
 
@@ -156,8 +157,8 @@ func TestReconcile_RollbackOnFailure_InterruptedRollbackKeepsTracking(t *testing
 	c := testClient(t)
 	ns := newNamespace(t, c)
 	subst := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "vars"},
-		Data:       map[string]string{"val": "one"},
+		Namespace: ns, Name: "vars",
+		Data: map[string]string{"val": "one"},
 	}
 	if err := c.Create(context.Background(), subst); err != nil {
 		t.Fatalf("create vars: %v", err)
@@ -190,5 +191,57 @@ func TestReconcile_RollbackOnFailure_InterruptedRollbackKeepsTracking(t *testing
 	}
 	if inv := storedNames(t, c, ss, "stage-a"); !inv["cm-new"] {
 		t.Fatalf("stage-a inventory = %v, want cm-new still tracked", inv)
+	}
+}
+
+func TestRollbackPrunes(t *testing.T) {
+	cm := func(name string) inventory.ObjectRef {
+		return inventory.ObjectRef{Version: "v1", Kind: "ConfigMap", Namespace: "ns", Name: name}
+	}
+	off := false
+	spec := func(pruneA *bool) *stagesv1.StageSet {
+		return &stagesv1.StageSet{Spec: stagesv1.StageSetSpec{Stages: []stagesv1.Stage{
+			{Name: "stage-a", Prune: pruneA}, {Name: "stage-b"}, {Name: "stage-c"},
+		}}}
+	}
+	scope := rollbackScope{
+		previous: map[string]stageinv.StageRecord{
+			"stage-a": {Position: 0, Refs: []inventory.ObjectRef{cm("shared")}},
+			"stage-b": {Position: 1, Refs: []inventory.ObjectRef{cm("obj-b"), cm("moved")}},
+			"stage-c": {Position: 2, Refs: []inventory.ObjectRef{cm("obj-c")}},
+		},
+		writtenAhead: map[string][]inventory.ObjectRef{
+			"stage-a": {cm("shared"), cm("cm-new"), cm("moved"), cm("obj-c")},
+		},
+	}
+	restored := map[string][]inventory.ObjectRef{
+		"stage-a": {cm("shared")},
+		"stage-b": {cm("obj-b"), cm("moved")},
+	}
+	names := func(refs []inventory.ObjectRef) []string {
+		out := make([]string, 0, len(refs))
+		for _, r := range refs {
+			out = append(out, r.Name)
+		}
+		return out
+	}
+
+	got := rollbackPrunes(spec(nil), scope, restored, "")
+	if n := names(got["stage-a"]); len(got) != 1 || len(n) != 1 || n[0] != "cm-new" {
+		t.Fatalf("prunes = %v, want stage-a: [cm-new] (moved claimed by stage-b, obj-c by the unrestored stage-c)", got)
+	}
+	if got := rollbackPrunes(spec(&off), scope, restored, ""); len(got) != 0 {
+		t.Fatalf("prune: false must delete nothing, got %v", got)
+	}
+	deferred := scope
+	deferred.deferPrune = true
+	if got := rollbackPrunes(spec(nil), deferred, restored, ""); got != nil {
+		t.Fatalf("a deferred scope must plan nothing, got %v", got)
+	}
+	if got := rollbackPrunes(spec(nil), scope, restored, "stage-b"); len(got) != 0 {
+		t.Fatalf("only=stage-b must not plan stage-a, got %v", got)
+	}
+	if got := rollbackPrunes(spec(nil), scope, map[string][]inventory.ObjectRef{"stage-a": {cm("shared")}}, "stage-a"); len(names(got["stage-a"])) != 1 {
+		t.Fatalf("only=stage-a = %v, want cm-new (stage-b's tracked refs claim moved)", got)
 	}
 }

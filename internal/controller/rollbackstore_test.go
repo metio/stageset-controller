@@ -111,7 +111,7 @@ func TestAttemptRollback_StoreSurvivesProducerGC(t *testing.T) {
 	// A fetcher that would fail (the producer is "gone"); it must not be reached.
 	deadFetcher := &artifact.Fetcher{HTTPClient: http.DefaultClient, URLValidator: artifact.PermissiveHTTPURL, IPValidator: artifact.PermissiveIP}
 
-	if reason, msg, err := r.attemptRollback(context.Background(), ss, runtimes, deadFetcher, recorder); err != nil || reason != "" {
+	if reason, msg, err := r.attemptRollback(context.Background(), ss, runtimes, deadFetcher, recorder, rollbackScope{}); err != nil || reason != "" {
 		t.Fatalf("store should make rollback succeed despite producer GC, got reason=%q msg=%q err=%v", reason, msg, err)
 	}
 	if !cmExists(t, c, ns, "restored") {

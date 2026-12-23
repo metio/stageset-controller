@@ -119,11 +119,70 @@ func snapshotStages(ss *stagesv1.StageSet, resolved []artifact.ResolvedArtifact,
 	return out
 }
 
+// rollbackScope carries what this pass knows a stage tracks: the inventory read
+// at the start of the pass and the refs the forward loop wrote ahead for it. A
+// rollback records their union with the restored refs before it deletes
+// anything, so a rollback that stops part-way leaves the inventory
+// over-approximate, never short, and the next pass prunes the surplus.
+// The union is held in memory because StageInventory is read through the
+// informer cache, which can miss the write-ahead of this very pass.
+type rollbackScope struct {
+	previous     map[string]stageinv.StageRecord
+	writtenAhead map[string][]inventory.ObjectRef
+	// deferPrune is set when an inventory was reconstructed this pass: the
+	// rollback then deletes nothing, as the forward pass does.
+	deferPrune bool
+}
+
+// tracked is every ref the stage may have live after this pass's forward loop.
+func (s rollbackScope) tracked(stage string) []inventory.ObjectRef {
+	return unionRefs(s.previous[stage].Refs, s.writtenAhead[stage])
+}
+
+// rollbackPrunes is the per-stage delete set of a rollback: what a restored
+// stage tracks but no longer renders, minus anything another spec stage claims,
+// so an object the failed revision moved between stages is kept. A spec stage
+// the rollback did not restore claims everything it tracks. Stages with prune:
+// false delete nothing, and a deferred scope plans nothing. A non-empty only
+// restricts the plan to that one restored stage.
+func rollbackPrunes(ss *stagesv1.StageSet, scope rollbackScope, restored map[string][]inventory.ObjectRef, only string) map[string][]inventory.ObjectRef {
+	if scope.deferPrune {
+		return nil
+	}
+	var previous, desired []inventory.StageRecord
+	for i := range ss.Spec.Stages {
+		name := ss.Spec.Stages[i].Name
+		refs, isRestored := restored[name]
+		if !isRestored {
+			desired = append(desired, inventory.StageRecord{Name: name, Position: i, Entries: scope.tracked(name)})
+			continue
+		}
+		desired = append(desired, inventory.StageRecord{Name: name, Position: i, Entries: refs})
+		if only == "" || only == name {
+			previous = append(previous, inventory.StageRecord{Name: name, Position: i, Entries: scope.tracked(name)})
+		}
+	}
+	plan := inventory.ComputePlan(previous, desired)
+	prunes := stagePruneByName(ss)
+	out := make(map[string][]inventory.ObjectRef, len(plan.PrunePerStage))
+	for name, refs := range plan.PrunePerStage {
+		if !prunes[name] || len(refs) == 0 {
+			continue
+		}
+		out[name] = refs
+	}
+	return out
+}
+
 // attemptRollback restores the last-good revisions recorded in
 // status.lastAppliedSnapshot: re-fetch each (digest-verified), re-render under
 // the CURRENT spec (its path, patches, and a live re-read of postBuild
-// substitution), and re-apply in forward order. Pruning needs no special
-// handling — converging back to old content is an ordinary inventory diff. A
+// substitution), and re-apply in forward order. Each restored stage first
+// records the union of what it restored and what it tracked; once every stage is
+// restored, the objects the failed revision added are deleted under each
+// stage's identity (see rollbackPrunes) and each inventory is narrowed to the
+// restored refs. Snapshot stages no longer in the spec are left to the next
+// forward pass's teardown. A
 // revision the producer has garbage-collected makes rollback terminal
 // PreviousRevisionUnavailable; an empty reason means restored (or there was
 // nothing to restore). When an external RollbackStore holds the run, its
@@ -132,7 +191,7 @@ func snapshotStages(ss *stagesv1.StageSet, resolved []artifact.ResolvedArtifact,
 // apiserver blip on re-apply) so the caller backs off and retries rather than
 // reporting a terminal PreviousRevisionUnavailable for something that can heal.
 // A genuinely terminal rollback failure comes back as (reason, msg, nil).
-func (r *StageSetReconciler) attemptRollback(ctx context.Context, ss *stagesv1.StageSet, runtimes map[string]*stageRuntime, fetcher *artifact.Fetcher, recorder *stageinv.Recorder) (reason, msg string, err error) {
+func (r *StageSetReconciler) attemptRollback(ctx context.Context, ss *stagesv1.StageSet, runtimes map[string]*stageRuntime, fetcher *artifact.Fetcher, recorder *stageinv.Recorder, scope rollbackScope) (reason, msg string, err error) {
 	snap := ss.Status.LastAppliedSnapshot
 	if len(snap) == 0 {
 		return "", "", nil // no snapshot (e.g. the first run failed): nothing to roll back to
@@ -155,6 +214,7 @@ func (r *StageSetReconciler) attemptRollback(ctx context.Context, ss *stagesv1.S
 		stages[ss.Spec.Stages[i].Name] = &ss.Spec.Stages[i]
 		positions[ss.Spec.Stages[i].Name] = i
 	}
+	restored := make(map[string][]inventory.ObjectRef, len(snap))
 	for _, ref := range snap {
 		stage, ok := stages[ref.Stage]
 		if !ok {
@@ -185,16 +245,31 @@ func (r *StageSetReconciler) attemptRollback(ctx context.Context, ss *stagesv1.S
 			return ReasonPreviousRevisionUnavailable,
 				fmt.Sprintf("cannot roll back stage %q: re-applying the previous revision failed (%v)", ref.Stage, aerr), nil
 		}
-		// Rewrite the stage's inventory to the restored object set. The forward
-		// loop records the NEW revision's refs as a write-ahead before VERIFY, so
-		// after a verify failure the inventory names objects that were just rolled
-		// away — leaving the next reconcile's prune to diff against a set that no
-		// longer matches the cluster, orphaning objects the old render dropped.
-		// Recording the rolled-back refs keeps the inventory honest about what is
-		// now live. A failure here is transient (retry the whole rollback).
+		// Record the restored refs together with everything the stage tracked
+		// before any delete, so a later stage's terminal or transient failure
+		// still leaves the failed revision's objects in the inventory for the next
+		// pass to prune. A failure here is transient (retry the whole rollback).
 		refs := make([]inventory.ObjectRef, 0, len(objects))
 		for _, o := range objects {
 			refs = append(refs, stageinv.RefOf(o))
+		}
+		restored[ref.Stage] = refs
+		if werr := recorder.Write(ctx, ss, ref.Stage, positions[ref.Stage], unionRefs(refs, scope.tracked(ref.Stage))); werr != nil {
+			return "", "", fmt.Errorf("rollback: record restored inventory for stage %q: %w", ref.Stage, werr)
+		}
+	}
+	if scope.deferPrune {
+		// A reconstructed inventory is best-effort: keep the union recorded and
+		// let the next pass prune against an authoritative one.
+		return "", "", nil
+	}
+	if err := r.pruneStages(ctx, ss, rollbackPrunes(ss, scope, restored, ""), nil, fetcher, runtimes); err != nil {
+		return "", "", fmt.Errorf("rollback: prune the failed revision's objects: %w", err)
+	}
+	for _, ref := range snap {
+		refs, ok := restored[ref.Stage]
+		if !ok {
+			continue
 		}
 		if werr := recorder.Write(ctx, ss, ref.Stage, positions[ref.Stage], refs); werr != nil {
 			return "", "", fmt.Errorf("rollback: record restored inventory for stage %q: %w", ref.Stage, werr)

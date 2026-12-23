@@ -669,6 +669,9 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	var reconstructedStages []string
 	var partialReconstructStages []string
 	desiredRecords := make([]inventory.StageRecord, 0, len(ss.Spec.Stages))
+	// writtenAhead holds what each stage recorded this pass, so a rollback can
+	// track and prune it without re-reading the cached inventory.
+	writtenAhead := make(map[string][]inventory.ObjectRef, len(ss.Spec.Stages))
 	applied := make(map[string]string, len(ss.Spec.Stages))
 	stageStatuses := make([]stagesv1.StageStatus, 0, len(ss.Spec.Stages))
 	// When a stage's promotion gate holds, these record which stage and its
@@ -968,6 +971,7 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 				writeRefs = unionRefs(newRefs, recovered)
 				reconstructedStages = append(reconstructedStages, stage.Name)
 			}
+			writtenAhead[stage.Name] = writeRefs
 			if werr := recorder.Write(ctx, &ss, stage.Name, i, writeRefs); werr != nil {
 				r.runOnFailure(ctx, &ss, stage, rt.executor, led.doneSet(), record)
 				return r.failStage(ctx, patchHelper, &ss, stage.Name, "record inventory", werr, stageStatuses, led)
@@ -1126,7 +1130,7 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 				} else if promoState != nil && promoState.EventCheck != "" {
 					cause = fmt.Sprintf("event check %q", promoState.EventCheck)
 				}
-				reverted, ok, why, rerr := r.rollbackStageToSnapshot(ctx, &ss, stage, i, rt.applier, fetcher, recorder)
+				reverted, ok, why, rerr := r.rollbackStageToSnapshot(ctx, &ss, stage, i, rt.applier, fetcher, recorder, rollbackScope{previous: previousMap, writtenAhead: writtenAhead, deferPrune: len(reconstructedStages) > 0})
 				if rerr != nil {
 					// Transient revert failure: back off. Not a stage failure — the
 					// sentinel keeps the handler from also running attemptRollback.
@@ -1275,7 +1279,7 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		// errHoldForProgress handler above returns before it.
 		if ss.Spec.RollbackOnFailure {
 			rbCtx, rbSpan := observability.Tracer().Start(ctx, "stageset.rollback")
-			rbReason, rbMsg, rbErr := r.attemptRollback(rbCtx, &ss, runtimes, fetcher, recorder)
+			rbReason, rbMsg, rbErr := r.attemptRollback(rbCtx, &ss, runtimes, fetcher, recorder, rollbackScope{previous: previousMap, writtenAhead: writtenAhead, deferPrune: len(reconstructedStages) > 0})
 			if rbErr != nil {
 				// Transient rollback failure (store outage, apiserver blip).
 				// The stage failure status is already written; back off and
@@ -1349,32 +1353,15 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			"stages", reconstructedStages, "partial", partialReconstructStages)
 	} else {
 		prunes := stagePruneByName(&ss)
-		specStages := make(map[string]*stagesv1.Stage, len(ss.Spec.Stages))
-		for i := range ss.Spec.Stages {
-			specStages[ss.Spec.Stages[i].Name] = &ss.Spec.Stages[i]
-		}
+		perStage := make(map[string][]inventory.ObjectRef, len(plan.PrunePerStage))
 		for stageName, refs := range plan.PrunePerStage {
 			if allowed, known := prunes[stageName]; known && !allowed {
 				continue
 			}
-			if len(refs) == 0 {
-				continue
-			}
-			// Garbage-collect a stage's dropped objects under the same identity
-			// that applied them — its effective ServiceAccount — so a per-stage SA
-			// with create rights can also prune. A stage that produced a prune set
-			// is still in the spec, so it resolves; defaultRT is a safety fallback.
-			pruneApplier := defaultRT.applier
-			if st, ok := specStages[stageName]; ok {
-				prt, perr := r.stageRuntime(ctx, &ss, effectiveServiceAccount(&ss, st), fetcher, runtimes)
-				if perr != nil {
-					return ctrl.Result{}, perr
-				}
-				pruneApplier = prt.applier
-			}
-			if _, derr := pruneApplier.Delete(ctx, ss.Name, ss.Namespace, stageinv.Objects(refs)); derr != nil {
-				return ctrl.Result{}, derr
-			}
+			perStage[stageName] = refs
+		}
+		if err := r.pruneStages(ctx, &ss, perStage, defaultRT.applier, fetcher, runtimes); err != nil {
+			return ctrl.Result{}, err
 		}
 		for _, removed := range plan.RemovedStages {
 			// A stage removed from the spec no longer carries a per-stage SA, so its
@@ -2872,4 +2859,35 @@ func groupOf(apiVersion string) string {
 		return before
 	}
 	return ""
+}
+
+// pruneStages deletes each stage's prune set under the same identity that
+// applied it — its effective ServiceAccount — so a per-stage SA with create
+// rights can also prune. A stage absent from the spec falls back to fallback,
+// and is skipped when fallback is nil. Callers filter out prune: false stages.
+func (r *StageSetReconciler) pruneStages(ctx context.Context, ss *stagesv1.StageSet, perStage map[string][]inventory.ObjectRef, fallback *apply.Applier, fetcher *artifact.Fetcher, runtimes map[string]*stageRuntime) error {
+	specStages := make(map[string]*stagesv1.Stage, len(ss.Spec.Stages))
+	for i := range ss.Spec.Stages {
+		specStages[ss.Spec.Stages[i].Name] = &ss.Spec.Stages[i]
+	}
+	for stageName, refs := range perStage {
+		if len(refs) == 0 {
+			continue
+		}
+		pruneApplier := fallback
+		if st, ok := specStages[stageName]; ok {
+			prt, err := r.stageRuntime(ctx, ss, effectiveServiceAccount(ss, st), fetcher, runtimes)
+			if err != nil {
+				return err
+			}
+			pruneApplier = prt.applier
+		}
+		if pruneApplier == nil {
+			continue
+		}
+		if _, err := pruneApplier.Delete(ctx, ss.Name, ss.Namespace, stageinv.Objects(refs)); err != nil {
+			return err
+		}
+	}
+	return nil
 }

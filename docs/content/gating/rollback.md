@@ -23,6 +23,14 @@ On a failed run the controller restores each stage's last-good artifact revision
 best-effort, and emits a `RolledBack` event. The coordinates it restores from are
 recorded in `status.lastAppliedSnapshot`.
 
+A rollback also deletes the objects the failed revision added that the last-good
+revision does not contain. It keeps an object the failed revision moved between
+stages, skips stages with `prune: false` and objects annotated
+`stages.metio.wtf/prune=disabled`, and deletes under each stage's own
+ServiceAccount. A rollback that stops part-way keeps those objects in the stage
+inventory, so the next reconcile prunes them. Objects a stage applied before it
+failed mid-apply are never recorded and stay in place.
+
 ## Cleaning up after a rollback
 
 Restoring the manifests is not always enough. A failed upgrade may have left
