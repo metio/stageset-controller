@@ -263,8 +263,8 @@ func (r *StageSetReconciler) attemptRollback(ctx context.Context, ss *stagesv1.S
 		// let the next pass prune against an authoritative one.
 		return "", "", nil
 	}
-	if err := r.pruneStages(ctx, ss, rollbackPrunes(ss, scope, restored, ""), nil, fetcher, runtimes); err != nil {
-		return "", "", fmt.Errorf("rollback: prune the failed revision's objects: %w", err)
+	if stage, err := r.pruneStages(ctx, ss, rollbackPrunes(ss, scope, restored, ""), nil, fetcher, runtimes); err != nil {
+		return "", "", fmt.Errorf("rollback: prune the failed revision's objects of stage %q: %w", stage, err)
 	}
 	for _, ref := range snap {
 		refs, ok := restored[ref.Stage]

@@ -1364,6 +1364,26 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		logger.Info("StageInventory reconstructed from cluster; prune deferred to next reconcile",
 			"stages", reconstructedStages, "partial", partialReconstructStages)
 	} else {
+		// A failed prune or teardown comes after every stage applied, so the pass
+		// has already run its migrations and actions and recorded them in memory
+		// only. Persist those ledgers with a Ready=False before returning, or the
+		// retry reads a status without them and runs the destructive work again.
+		// status.version and lastAppliedRevisions advance only on a pass that
+		// gets past this block.
+		pruneFailed := func(stage string, cause error) (ctrl.Result, error) {
+			msg := fmt.Sprintf("prune of stage %q failed: %v", stage, cause)
+			ss.Status.Stages = mergeStageStatuses(&ss, stageStatuses)
+			publishStageReady(&ss)
+			ss.Status.ObservedGeneration = ss.Generation
+			prevReady := readyConditionSnapshot(&ss)
+			r.setReady(&ss, metav1.ConditionFalse, ReasonPruneFailed, msg)
+			if perr := r.patchStatus(ctx, patchHelper, &ss); perr != nil {
+				return ctrl.Result{}, errors.Join(cause, perr)
+			}
+			metrics.ReconcileTotal.WithLabelValues(ss.Namespace, ss.Name, ReasonPruneFailed).Inc()
+			r.emitReadyEvent(&ss, prevReady, metav1.ConditionFalse, ReasonPruneFailed, msg)
+			return ctrl.Result{}, cause
+		}
 		prunes := stagePruneByName(&ss)
 		perStage := make(map[string][]inventory.ObjectRef, len(plan.PrunePerStage))
 		for stageName, refs := range plan.PrunePerStage {
@@ -1372,19 +1392,19 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			}
 			perStage[stageName] = refs
 		}
-		if err := r.pruneStages(ctx, &ss, perStage, defaultRT.applier, fetcher, runtimes); err != nil {
-			return ctrl.Result{}, err
+		if stage, err := r.pruneStages(ctx, &ss, perStage, defaultRT.applier, fetcher, runtimes); err != nil {
+			return pruneFailed(stage, err)
 		}
 		for _, removed := range plan.RemovedStages {
 			// A stage removed from the spec no longer carries a per-stage SA, so its
 			// teardown runs under the StageSet-level default identity.
 			if len(removed.Entries) > 0 {
 				if _, derr := defaultRT.applier.Delete(ctx, ss.Name, ss.Namespace, stageinv.Objects(removed.Entries)); derr != nil {
-					return ctrl.Result{}, derr
+					return pruneFailed(removed.Name, derr)
 				}
 			}
 			if derr := recorder.DeleteStageShards(ctx, ss.Namespace, ss.Name, removed.Name); derr != nil {
-				return ctrl.Result{}, derr
+				return pruneFailed(removed.Name, derr)
 			}
 			// Drop the removed stage's readiness gauge so a metric-based rollout
 			// gate doesn't keep reading its last value for a stage that no longer
@@ -2881,7 +2901,8 @@ func groupOf(apiVersion string) string {
 // applied it — its effective ServiceAccount — so a per-stage SA with create
 // rights can also prune. A stage absent from the spec falls back to fallback,
 // and is skipped when fallback is nil. Callers filter out prune: false stages.
-func (r *StageSetReconciler) pruneStages(ctx context.Context, ss *stagesv1.StageSet, perStage map[string][]inventory.ObjectRef, fallback *apply.Applier, fetcher *artifact.Fetcher, runtimes map[string]*stageRuntime) error {
+// A failure stops the prune and names the stage it happened in.
+func (r *StageSetReconciler) pruneStages(ctx context.Context, ss *stagesv1.StageSet, perStage map[string][]inventory.ObjectRef, fallback *apply.Applier, fetcher *artifact.Fetcher, runtimes map[string]*stageRuntime) (string, error) {
 	specStages := make(map[string]*stagesv1.Stage, len(ss.Spec.Stages))
 	for i := range ss.Spec.Stages {
 		specStages[ss.Spec.Stages[i].Name] = &ss.Spec.Stages[i]
@@ -2894,7 +2915,7 @@ func (r *StageSetReconciler) pruneStages(ctx context.Context, ss *stagesv1.Stage
 		if st, ok := specStages[stageName]; ok {
 			prt, err := r.stageRuntime(ctx, ss, effectiveServiceAccount(ss, st), fetcher, runtimes)
 			if err != nil {
-				return err
+				return stageName, err
 			}
 			pruneApplier = prt.applier
 		}
@@ -2902,8 +2923,8 @@ func (r *StageSetReconciler) pruneStages(ctx context.Context, ss *stagesv1.Stage
 			continue
 		}
 		if _, err := pruneApplier.Delete(ctx, ss.Name, ss.Namespace, stageinv.Objects(refs)); err != nil {
-			return err
+			return stageName, err
 		}
 	}
-	return nil
+	return "", nil
 }
