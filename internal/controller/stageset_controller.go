@@ -684,6 +684,9 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	// writtenAhead holds what each stage recorded this pass, so a rollback can
 	// track and prune it without re-reading the cached inventory.
 	writtenAhead := make(map[string][]inventory.ObjectRef, len(ss.Spec.Stages))
+	// The renders this run applied, written to the rollback store only if the
+	// whole run succeeds.
+	var pendingRenders []renderedStage
 	applied := make(map[string]string, len(ss.Spec.Stages))
 	stageStatuses := make([]stagesv1.StageStatus, 0, len(ss.Spec.Stages))
 	// When a stage's promotion gate holds, these record which stage and its
@@ -951,7 +954,9 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			applySpan.End()
 			r.reportDrift(&ss, stage, changeSet, priorRevision, ra.Revision)
 			if r.RollbackStore != nil && ss.Spec.RollbackOnFailure {
-				r.storeRendered(ctx, &ss, stage.Name, ra.Digest, objects)
+				if rendered, ok := r.encodeRendered(&ss, stage.Name, ra.Digest, objects); ok {
+					pendingRenders = append(pendingRenders, rendered)
+				}
 			}
 
 			// RECORD the applied set as the stage's inventory (write-ahead, before
@@ -1434,9 +1439,14 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	// Record this run as the rollback target: per-stage artifact pointers in
 	// status (no rendered output, no Secret). The status update below persists
 	// it. When an external rollback store is configured, also push the
-	// bit-exact rendered output for GC-independent rollback.
+	// bit-exact rendered output for GC-independent rollback. The push precedes
+	// the status update, so a recorded snapshot never waits on a render that is
+	// yet to be written.
 	if ss.Spec.RollbackOnFailure {
 		ss.Status.LastAppliedSnapshot = snapshotStages(&ss, resolved, subDigests)
+		if r.RollbackStore != nil {
+			r.storeRendered(ctx, &ss, pendingRenders)
+		}
 	}
 	// A reconcile that applied and verified every stage clears the action-failure
 	// counter: whatever was retrying (including a scope: Lifetime bootstrap) has

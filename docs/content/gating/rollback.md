@@ -90,6 +90,11 @@ The two are mutually exclusive. With no store configured, rollback can only use 
 prior revision the producer itself still retains; a dedicated store makes rollback
 reliable across producer pruning.
 
+The controller writes a run's rendered output to the store only once every stage of
+the run has applied and verified. A rollback therefore restores the render of the last
+successful run, even when the failed run used the same artifact revision with different
+patches or substitution values.
+
 ### Bring your own Secret
 
 The chart never bakes credentials into a rendered Secret. It references a Secret
