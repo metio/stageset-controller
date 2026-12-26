@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="utf-8"?><feed xmlns="http://www.w3.org/2005/Atom" xml:lang="en"><generator uri="https://gohugo.io/" version="0.170.0">Hugo</generator><title type="html">Pruning on StageSet Controller</title><link href="https://stageset.projects.metio.wtf/tags/pruning/" rel="alternate" type="text/html" title="html"/><link href="https://stageset.projects.metio.wtf/tags/pruning/index.xml" rel="alternate" type="application/rss+xml" title="rss"/><link href="https://stageset.projects.metio.wtf/tags/pruning/atom.xml" rel="self" type="application/atom+xml" title="atom"/><updated>2026-12-26T11:18:27+00:00</updated><author><name>metio.wtf</name></author><id>https://stageset.projects.metio.wtf/tags/pruning/</id><entry><title type="html">Inventory and pruning</title><link href="https://stageset.projects.metio.wtf/defining-a-release/inventory/?utm_source=atom_feed" rel="alternate" type="text/html"/><link href="https://stageset.projects.metio.wtf/runbooks/prunefailed/?utm_source=atom_feed" rel="related" type="text/html" title="PruneFailed"/><link href="https://stageset.projects.metio.wtf/defining-a-release/actions/?utm_source=atom_feed" rel="related" type="text/html" title="Actions"/><link href="https://stageset.projects.metio.wtf/runbooks/awaitingpromotion/?utm_source=atom_feed" rel="related" type="text/html" title="AwaitingPromotion"/><link href="https://stageset.projects.metio.wtf/running/disaster-recovery/?utm_source=atom_feed" rel="related" type="text/html" title="Backup and disaster recovery"/><link href="https://stageset.projects.metio.wtf/guides/best-practices/?utm_source=atom_feed" rel="related" type="text/html" title="Best practices"/><id>https://stageset.projects.metio.wtf/defining-a-release/inventory/</id><updated>2026-06-26T15:53:52+02:00</updated><content type="html"><![CDATA[<blockquote>How a StageSet records what each stage applied — the sharded StageInventory — prunes what a revision no longer renders, and labels every applied object for per-stage discovery.</blockquote><p>Every time a stage applies, the controller records the exact set of objects it
+applied, so it can <strong>prune</strong> what a later revision no longer renders and tear a
+StageSet down in reverse stage order. That record is the <strong><code>StageInventory</code></strong> — a
+controller-owned resource you never author (its fields are in the
+<a href="/api/stageinventory/">API reference</a>
+).</p>
+<h2 id="what-the-inventory-records">What the inventory records</h2>
+<p>For each stage, the controller writes a <code>StageInventory</code> listing every object the
+stage owns — group, kind, namespace, name. On the next reconcile it diffs the new
+render against that record and prunes the objects that dropped out, honoring
+<code>prune: false</code> and the <a href="/defining-a-release/conflict-policies/">conflict policy</a>
+. On deletion it
+walks the stages in reverse, so a later stage&rsquo;s objects are removed before the
+earlier stages they depend on.</p>
+<p>Large stages are <strong>sharded</strong>: once a stage&rsquo;s inventory passes <code>--inventory-shard-cap</code>
+entries (default <code>5000</code>), it is split across multiple <code>StageInventory</code> objects so a
+single object never grows unbounded. Sharding is automatic; the cap is a tuning
+knob you rarely touch.</p>
+<h2 id="discovering-a-stages-objects">Discovering a stage&rsquo;s objects</h2>
+<p>Every applied object carries labels that let you find it without reading the
+<code>StageInventory</code>:</p>
+<ul>
+<li><code>stages.metio.wtf/name</code> — the owning StageSet.</li>
+<li><code>stages.metio.wtf/namespace</code> — the StageSet&rsquo;s namespace.</li>
+<li><code>stages.metio.wtf/stage</code> — the stage that applied the object.</li>
+</ul>
+<p>So a single label selector enumerates exactly one stage&rsquo;s objects:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-shell" data-lang="shell"><span class="line"><span class="cl">kubectl get all --namespace prod --selector stages.metio.wtf/stage<span class="o">=</span>canary
+</span></span></code></pre></div><p>These labels are for discovery only; pruning and teardown are driven by the
+<code>StageInventory</code> record, which is authoritative and scope-agnostic (it tracks
+cluster-scoped and namespaced objects alike). The controller owns pruning — there
+is no <code>kubectl apply --prune</code> handoff to keep in sync.</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-yaml" data-lang="yaml"><span class="line"><span class="cl"><span class="c"># Helm values</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="nt">controller</span><span class="p">:</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">  </span><span class="nt">inventoryShardCap</span><span class="p">:</span><span class="w"> </span><span class="m">5000</span><span class="w">      </span><span class="c"># maximum entries per StageInventory shard</span><span class="w">
+</span></span></span></code></pre></div><p>The <a href="/reference/configuration/">configuration reference</a>
+ lists the flag, and
+the <a href="/api/stageinventory/">StageInventory API</a>
+ documents the object&rsquo;s fields.</p>
+]]></content><category scheme="https://stageset.projects.metio.wtf/tags/inventory" term="inventory" label="inventory"/><category scheme="https://stageset.projects.metio.wtf/tags/pruning" term="pruning" label="pruning"/><category scheme="https://stageset.projects.metio.wtf/tags/stages" term="stages" label="stages"/></entry><entry><title type="html">PruneFailed</title><link href="https://stageset.projects.metio.wtf/runbooks/prunefailed/?utm_source=atom_feed" rel="alternate" type="text/html"/><link href="https://stageset.projects.metio.wtf/runbooks/awaitingpromotion/?utm_source=atom_feed" rel="related" type="text/html" title="AwaitingPromotion"/><link href="https://stageset.projects.metio.wtf/runbooks/dependencynotready/?utm_source=atom_feed" rel="related" type="text/html" title="DependencyNotReady"/><link href="https://stageset.projects.metio.wtf/runbooks/migrationstagenotfound/?utm_source=atom_feed" rel="related" type="text/html" title="MigrationStageNotFound"/><link href="https://stageset.projects.metio.wtf/runbooks/soaking/?utm_source=atom_feed" rel="related" type="text/html" title="Soaking"/><link href="https://stageset.projects.metio.wtf/runbooks/stagefailed/?utm_source=atom_feed" rel="related" type="text/html" title="StageFailed"/><id>https://stageset.projects.metio.wtf/runbooks/prunefailed/</id><updated>2026-12-12T23:04:23+01:00</updated><content type="html"><![CDATA[<blockquote>Every stage applied and verified, but deleting the objects that fell out of the render, or tearing down a stage removed from the spec, failed.</blockquote><h2 id="symptom">Symptom</h2>
+<p><code>READY=False</code>, <code>REASON=PruneFailed</code>. The Message names the stage whose prune or
+teardown failed and the apiserver error:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-text" data-lang="text"><span class="line"><span class="cl">Message: prune of stage &#34;server&#34; failed: configmaps &#34;legacy-settings&#34; is forbidden: ...
+</span></span></code></pre></div><p>A Warning Event with the same reason and message is recorded on the StageSet.</p>
+<h2 id="cause">Cause</h2>
+<p>After every stage applies and verifies, the controller deletes the objects the
+new render no longer contains and tears down stages removed from the spec, in
+reverse recorded order. That delete was refused: most often the stage&rsquo;s
+ServiceAccount (<code>stages[].serviceAccountName</code>, else <code>spec.serviceAccountName</code>)
+lacks the <code>delete</code> verb for the object&rsquo;s kind, an admission webhook rejected the
+delete, or the target cluster was unreachable.</p>
+<p>The pass&rsquo;s migrations and actions had already run when the prune failed. Their
+ledgers are written to status together with this condition, so the retry does
+not run them a second time, and <code>status.version</code> and
+<code>status.lastAppliedRevisions</code> keep their previous values until a pass completes.</p>
+<p>The stage&rsquo;s <code>StageInventory</code> already records the new render, so the retry does
+not attempt the failed delete again: it completes the run and reports
+<code>Succeeded</code>. The objects that could not be deleted stay on the cluster, still
+carrying the StageSet&rsquo;s owner labels.</p>
+<h2 id="diagnosis">Diagnosis</h2>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-shell" data-lang="shell"><span class="line"><span class="cl">kubectl --namespace &lt;namespace&gt; describe stageset &lt;name&gt;
+</span></span><span class="line"><span class="cl">kubectl --namespace &lt;namespace&gt; get events --field-selector <span class="nv">reason</span><span class="o">=</span>PruneFailed
+</span></span><span class="line"><span class="cl">kubectl --namespace stageset-system logs deploy/stageset-controller --tail<span class="o">=</span><span class="m">200</span>
+</span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl"><span class="c1"># Objects still labelled for the stage:</span>
+</span></span><span class="line"><span class="cl">kubectl get &lt;kind&gt; --all-namespaces <span class="se">\
+</span></span></span><span class="line"><span class="cl">  --selector stages.metio.wtf/name<span class="o">=</span>&lt;name&gt;,stages.metio.wtf/namespace<span class="o">=</span>&lt;namespace&gt;,stages.metio.wtf/stage<span class="o">=</span>&lt;stage&gt;
+</span></span></code></pre></div><p>Compare the labelled objects with the stage&rsquo;s current <code>StageInventory</code>; an
+object the inventory no longer lists is one the failed prune left behind.</p>
+<h2 id="remediation">Remediation</h2>
+<ul>
+<li><strong>Forbidden</strong> — grant the stage&rsquo;s ServiceAccount <code>delete</code> on the kind the
+Message names. See <a href="/runbooks/rbacdenied/">RBACDenied</a>
+ for how the controller
+impersonates it.</li>
+<li><strong>Admission webhook</strong> — fix or exempt the webhook that rejected the delete.</li>
+<li><strong>Unreachable target</strong> — restore connectivity to the cluster named by
+<code>spec.kubeConfig</code>.</li>
+</ul>
+<p>Then delete the objects the failed prune left behind, or annotate them with
+<code>stages.metio.wtf/prune=disabled</code> and hand them to whoever owns them now.</p>
+]]></content><category scheme="https://stageset.projects.metio.wtf/tags/runbooks" term="runbooks" label="runbooks"/><category scheme="https://stageset.projects.metio.wtf/tags/stages" term="stages" label="stages"/><category scheme="https://stageset.projects.metio.wtf/tags/pruning" term="pruning" label="pruning"/><category scheme="https://stageset.projects.metio.wtf/tags/troubleshooting" term="troubleshooting" label="troubleshooting"/></entry></feed>
