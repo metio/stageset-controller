@@ -446,3 +446,72 @@ func TestValidateSpec_InlineMigrationNameDelimiters(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateSpec_MigrationsSourceRefProducerRequiresAPIVersion(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		ref     stagesv1.SourceReference
+		wantErr bool
+	}{
+		{"producer without apiVersion", stagesv1.SourceReference{Kind: "JsonnetSnippet", Name: "x"}, true},
+		{"producer with apiVersion", stagesv1.SourceReference{APIVersion: "jaas.metio.wtf/v1", Kind: "JsonnetSnippet", Name: "x"}, false},
+		{"direct source", stagesv1.SourceReference{Name: "ea"}, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ss := stageSetWith(nil)
+			ss.Spec.Version = &stagesv1.VersionSource{Value: "2.0.0"}
+			ss.Spec.MigrationsSourceRef = &stagesv1.MigrationsSource{SourceRef: tc.ref}
+			err := ValidateSpec(ss)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("ValidateSpec err = %v, wantErr = %v", err, tc.wantErr)
+			}
+			if err != nil && (!strings.Contains(err.Error(), "spec.migrationsSourceRef.sourceRef") || !strings.Contains(err.Error(), "apiVersion")) {
+				t.Errorf("error should name the field and apiVersion, got: %v", err)
+			}
+		})
+	}
+}
+
+func TestValidateStages_ActionProducerRefRequiresAPIVersion(t *testing.T) {
+	t.Parallel()
+	job := func(ref stagesv1.SourceReference) []stagesv1.Action {
+		return []stagesv1.Action{{Name: "a", Job: &stagesv1.JobAction{SourceRef: ref}}}
+	}
+	apply := func(ref stagesv1.SourceReference) []stagesv1.Action {
+		return []stagesv1.Action{{Name: "a", Apply: &stagesv1.ApplyAction{SourceRef: ref}}}
+	}
+	positions := map[string]func(stagesv1.SourceReference) *stagesv1.StageSet{
+		"pre job": func(ref stagesv1.SourceReference) *stagesv1.StageSet {
+			return stageSetWith(&stagesv1.StageActions{Pre: job(ref)})
+		},
+		"post apply": func(ref stagesv1.SourceReference) *stagesv1.StageSet {
+			return stageSetWith(&stagesv1.StageActions{Post: apply(ref)})
+		},
+		"onFailure job": func(ref stagesv1.SourceReference) *stagesv1.StageSet {
+			return stageSetWith(&stagesv1.StageActions{OnFailure: job(ref)})
+		},
+		"onRollback apply": func(ref stagesv1.SourceReference) *stagesv1.StageSet {
+			ss := stageSetWith(nil)
+			ss.Spec.OnRollback = apply(ref)
+			return ss
+		},
+	}
+	for name, build := range positions {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			err := ValidateStages(build(stagesv1.SourceReference{Kind: "JsonnetSnippet", Name: "x"}))
+			if err == nil || !strings.Contains(err.Error(), "apiVersion") {
+				t.Errorf("a producer ref without apiVersion must be refused naming apiVersion, got: %v", err)
+			}
+			if err := ValidateStages(build(stagesv1.SourceReference{APIVersion: "jaas.metio.wtf/v1", Kind: "JsonnetSnippet", Name: "x"})); err != nil {
+				t.Errorf("a producer ref with apiVersion must validate: %v", err)
+			}
+			if err := ValidateStages(build(stagesv1.SourceReference{Name: "ea"})); err != nil {
+				t.Errorf("a direct ref without apiVersion must validate: %v", err)
+			}
+		})
+	}
+}

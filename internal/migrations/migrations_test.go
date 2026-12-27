@@ -5,6 +5,7 @@ package migrations
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/Masterminds/semver/v3"
@@ -278,6 +279,27 @@ func TestValidateMigration_NameDelimiters(t *testing.T) {
 		err := ValidateMigration(&stagesv1.Migration{Name: name, To: "2.0.0"})
 		if (err != nil) != wantErr {
 			t.Errorf("name %q: err = %v, wantErr = %v", name, err, wantErr)
+		}
+	}
+}
+
+func TestValidateMigration_ActionProducerRefRequiresAPIVersion(t *testing.T) {
+	t.Parallel()
+	const apiVersion = "jaas.metio.wtf/v1"
+	job := func(apiVersion string) *stagesv1.Migration {
+		ref := stagesv1.SourceReference{APIVersion: apiVersion, Kind: "JsonnetSnippet", Name: "x"}
+		return &stagesv1.Migration{Name: "m", To: "2.0.0", Actions: []stagesv1.Action{{Name: "a", Job: &stagesv1.JobAction{SourceRef: ref}}}}
+	}
+	downApply := func(apiVersion string) *stagesv1.Migration {
+		ref := stagesv1.SourceReference{APIVersion: apiVersion, Kind: "JsonnetSnippet", Name: "x"}
+		return &stagesv1.Migration{Name: "m", To: "2.0.0", Down: []stagesv1.Action{{Name: "a", Apply: &stagesv1.ApplyAction{SourceRef: ref}}}}
+	}
+	for name, build := range map[string]func(string) *stagesv1.Migration{"job in actions": job, "apply in down": downApply} {
+		if err := ValidateMigration(build("")); err == nil || !strings.Contains(err.Error(), "apiVersion") {
+			t.Errorf("%s: a producer ref without apiVersion must be refused naming apiVersion, got: %v", name, err)
+		}
+		if err := ValidateMigration(build(apiVersion)); err != nil {
+			t.Errorf("%s: a producer ref with apiVersion must validate: %v", name, err)
 		}
 	}
 }
