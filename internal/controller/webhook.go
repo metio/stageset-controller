@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"reflect"
 	"strconv"
+	"strings"
 
 	"github.com/Masterminds/semver/v3"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
@@ -45,7 +47,7 @@ func (v *StageSetValidator) ValidateCreate(_ context.Context, ss *stagesv1.Stage
 //     denied, or the StageSet wedges in Terminating); and
 //   - the validation-relevant spec is unchanged (spec.suspend is normalized out
 //     because the webhook does not validate it). Because ValidateSpec is a pure
-//     function of the spec, a StageSet can only become retroactively invalid
+//     function of the spec and the immutable name, a StageSet can only become retroactively invalid
 //     across an operator/CRD upgrade that tightens a check (or a create that
 //     bypassed the webhook). Without this skip, every later update to such an
 //     object — including `kubectl patch spec.suspend=true`, a `flux reconcile`
@@ -89,9 +91,12 @@ func (v *StageSetValidator) SetupWebhookWithManager(mgr ctrl.Manager) error {
 // ValidateSpec is the single source of truth for spec validation, shared by
 // the admission webhook and the reconciler fallback (so a StageSet that slips
 // past a bypassed/disabled webhook still fails loudly). It enforces the action
-// oneof invariant, rejects a negative retryInterval, and rejects reserved
-// post-v1 fields.
+// oneof invariant, requires StageSet and stage names to be valid label values,
+// rejects a negative retryInterval, and rejects reserved post-v1 fields.
 func ValidateSpec(ss *stagesv1.StageSet) error {
+	if err := validateLabelValueName("metadata.name", ss.Name); err != nil {
+		return err
+	}
 	if err := validateRetryInterval(ss); err != nil {
 		return err
 	}
@@ -126,6 +131,17 @@ func ValidateSpec(ss *stagesv1.StageSet) error {
 		return err
 	}
 	return window.Validate(ss.Spec.UpdateWindows)
+}
+
+// validateLabelValueName rejects a name that cannot be written as a label value.
+// The StageSet name labels every inventory shard and applied object, and each
+// stage name labels what its stage applies, so a longer name fails every apply.
+// An empty name passes: the apiserver and the CRD schema require one.
+func validateLabelValueName(field, name string) error {
+	if errs := validation.IsValidLabelValue(name); len(errs) > 0 {
+		return fmt.Errorf("%s %q (%d characters) must be a valid label value of at most %d characters: %s", field, name, len(name), validation.LabelValueMaxLength, strings.Join(errs, "; "))
+	}
+	return nil
 }
 
 // validateRetryInterval rejects a negative spec.retryInterval. Zero stays valid
@@ -614,6 +630,9 @@ func ValidateStages(ss *stagesv1.StageSet) error {
 	seen := make(map[string]bool, len(ss.Spec.Stages))
 	for i := range ss.Spec.Stages {
 		name := ss.Spec.Stages[i].Name
+		if err := validateLabelValueName("stage name", name); err != nil {
+			return err
+		}
 		if seen[name] {
 			return fmt.Errorf("stage name %q is not unique; stage names must be unique within the StageSet", name)
 		}
