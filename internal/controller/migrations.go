@@ -261,9 +261,9 @@ func coverageGap(require bool, currentV, desiredV *semver.Version, pending int) 
 // inline spec.migrations, or — when spec.migrationsSourceRef is set — the
 // []Migration parsed from that source's artifact. A nil error with an empty
 // reason means proceed; a non-empty reason is a terminal Ready failure
-// (MigrationArtifactInvalid, RBACDenied, ResolveFailed); a non-nil error is a
-// transient fetch/resolve failure the caller requeues on (fail closed — the
-// version is not advanced while the ladder can't be loaded).
+// (InvalidSpec, MigrationArtifactInvalid, RBACDenied, ResolveFailed); a non-nil
+// error is a transient fetch/resolve failure the caller requeues on (fail closed
+// — the version is not advanced while the ladder can't be loaded).
 func (r *StageSetReconciler) resolveMigrationLadder(ctx context.Context, ss *stagesv1.StageSet, fetcher *artifact.Fetcher) (ladder []stagesv1.Migration, resolved *artifact.ResolvedArtifact, reason, msg string, err error) {
 	src := ss.Spec.MigrationsSourceRef
 	if src == nil {
@@ -292,6 +292,8 @@ func (r *StageSetReconciler) resolveMigrationLadder(ctx context.Context, ss *sta
 			errors.Is(rerr, artifact.ErrArtifactNotFound),
 			errors.Is(rerr, artifact.ErrArtifactMissing):
 			return nil, nil, "", "", fmt.Errorf("migrations source not ready: %w", rerr) // transient
+		case errors.Is(rerr, artifact.ErrProducerAPIVersionRequired):
+			return nil, nil, ReasonInvalidSpec, fmt.Sprintf("migrations source: %v", rerr), nil
 		case errors.Is(rerr, artifact.ErrCrossNamespaceForbidden), errors.Is(rerr, artifact.ErrAmbiguousProducer):
 			return nil, nil, ReasonResolveFailed, fmt.Sprintf("migrations source: %v", rerr), nil
 		default:

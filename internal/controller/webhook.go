@@ -92,7 +92,8 @@ func (v *StageSetValidator) SetupWebhookWithManager(mgr ctrl.Manager) error {
 // the admission webhook and the reconciler fallback (so a StageSet that slips
 // past a bypassed/disabled webhook still fails loudly). It enforces the action
 // oneof invariant, requires StageSet and stage names to be valid label values,
-// rejects a negative retryInterval, and rejects reserved post-v1 fields.
+// requires apiVersion on every producer sourceRef, rejects a negative
+// retryInterval, and rejects reserved post-v1 fields.
 func ValidateSpec(ss *stagesv1.StageSet) error {
 	if err := validateLabelValueName("metadata.name", ss.Name); err != nil {
 		return err
@@ -521,8 +522,8 @@ func validateVersion(ss *stagesv1.StageSet) error {
 }
 
 // validateMigrations enforces migration invariants checkable at admission:
-// migrations require a version; the inline list and a source ref are mutually
-// exclusive; stage anchor keys (Name plus MigrationAnchor) are unique so a
+// migrations require a version; a producer source ref names its apiVersion; the
+// inline list and a source ref are mutually exclusive; stage anchor keys (Name plus MigrationAnchor) are unique so a
 // migration resolves to exactly one stage; and each INLINE migration anchors to
 // a known stage/anchor (or, when empty, the first stage) with well-formed
 // actions. A SOURCED ladder's entries aren't available here — they are validated
@@ -541,6 +542,11 @@ func validateMigrations(ss *stagesv1.StageSet) error {
 	}
 	if hasSource && isCrossNamespaceRef(ss.Spec.MigrationsSourceRef.SourceRef, ss.Namespace) {
 		return fmt.Errorf("spec.migrationsSourceRef must reference a source in the StageSet's own namespace; cross-namespace migration sources are not allowed")
+	}
+	if hasSource {
+		if err := artifact.ValidateProducerRef(ss.Spec.MigrationsSourceRef.SourceRef); err != nil {
+			return fmt.Errorf("spec.migrationsSourceRef.sourceRef: %w", err)
+		}
 	}
 
 	// Anchor keys = stage Names plus declared MigrationAnchors; they must be
@@ -614,6 +620,22 @@ func validateActionScope(stage, phase string, a *stagesv1.Action, versioned bool
 	return nil
 }
 
+// validateActionSourceRef refuses a job or apply action whose producer sourceRef
+// has no apiVersion. The caller prefixes which action it is.
+func validateActionSourceRef(a *stagesv1.Action) error {
+	if a.Job != nil {
+		if err := artifact.ValidateProducerRef(a.Job.SourceRef); err != nil {
+			return fmt.Errorf("job.sourceRef: %w", err)
+		}
+	}
+	if a.Apply != nil {
+		if err := artifact.ValidateProducerRef(a.Apply.SourceRef); err != nil {
+			return fmt.Errorf("apply.sourceRef: %w", err)
+		}
+	}
+	return nil
+}
+
 // ValidateStages enforces the action oneof invariant: every action sets
 // exactly one of patch/http/wait/job/delete/apply. It is shared by both the
 // admission webhook and the reconciler fallback (so a StageSet that slips past
@@ -644,10 +666,10 @@ func ValidateStages(ss *stagesv1.StageSet) error {
 		// group is empty and can never match a real producer's back-pointer —
 		// the reference is unresolvable by construction, so reject it here
 		// with the actionable message instead of a misleading not-found later.
-		if ref := ss.Spec.Stages[i].SourceRef; artifact.IsProducerRef(ref) && ref.APIVersion == "" {
-			return fmt.Errorf("stage %q sourceRef: kind %q is a producer reference and requires apiVersion (the API group identifies the producer's ExternalArtifact back-pointer)", ss.Spec.Stages[i].Name, ref.Kind)
-		}
 		stage := &ss.Spec.Stages[i]
+		if err := artifact.ValidateProducerRef(stage.SourceRef); err != nil {
+			return fmt.Errorf("stage %q sourceRef: %w", stage.Name, err)
+		}
 		if stage.Actions == nil {
 			continue
 		}
@@ -680,6 +702,9 @@ func ValidateStages(ss *stagesv1.StageSet) error {
 				if err := validateActionScope(stage.Name, phase.name, a, ss.Spec.Version != nil); err != nil {
 					return err
 				}
+				if err := validateActionSourceRef(a); err != nil {
+					return fmt.Errorf("stage %q action %q (%s) %w", stage.Name, a.Name, phase.name, err)
+				}
 			}
 		}
 	}
@@ -704,6 +729,9 @@ func ValidateStages(ss *stagesv1.StageSet) error {
 		}
 		if a.CompletionAnchor != nil {
 			return fmt.Errorf("onRollback action %q sets completionAnchor; it is valid only on a scope: Lifetime pre/post action", a.Name)
+		}
+		if err := validateActionSourceRef(a); err != nil {
+			return fmt.Errorf("onRollback action %q %w", a.Name, err)
 		}
 	}
 	return nil
