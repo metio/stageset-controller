@@ -434,3 +434,15 @@ func TestValidateSpec_NameLengths(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateSpec_InlineMigrationNameDelimiters(t *testing.T) {
+	t.Parallel()
+	for name, wantErr := range map[string]bool{"a@x": true, "m/x": true, "db.v2": false} {
+		ss := stageSetWith(nil)
+		ss.Spec.Version = &stagesv1.VersionSource{Value: "2.0.0"}
+		ss.Spec.Migrations = []stagesv1.Migration{{Name: name, To: "2.0.0"}}
+		if err := ValidateSpec(ss); (err != nil) != wantErr {
+			t.Errorf("migration name %q: err = %v, wantErr = %v", name, err, wantErr)
+		}
+	}
+}

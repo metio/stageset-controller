@@ -572,6 +572,27 @@ func TestResolveMigrationLadder_InlineDuplicateNameRejected(t *testing.T) {
 	}
 }
 
+// TestResolveMigrationLadder_InlineNameWithDelimiterRejected covers the
+// reconciler-side fallback: "a@x" parses back from the ledger as "a", so
+// recording "a" would drop the entry of "a@x" and re-run its actions.
+func TestResolveMigrationLadder_InlineNameWithDelimiterRejected(t *testing.T) {
+	t.Parallel()
+	r := &StageSetReconciler{}
+	ss := &stagesv1.StageSet{Spec: stagesv1.StageSetSpec{
+		Migrations: []stagesv1.Migration{{Name: "a", To: "1.5.0"}, {Name: "a@x", To: "2.0.0"}},
+	}}
+	got, _, reason, _, err := r.resolveMigrationLadder(context.Background(), ss, nil)
+	if err != nil {
+		t.Fatalf("a delimiter in a name should be a terminal reason, not a transient error: %v", err)
+	}
+	if reason != ReasonInvalidSpec {
+		t.Fatalf("reason=%q, want %q", reason, ReasonInvalidSpec)
+	}
+	if got != nil {
+		t.Fatalf("no ladder should be returned on rejection, got %+v", got)
+	}
+}
+
 func TestMigrationSourceSuffix(t *testing.T) {
 	if s := migrationSourceSuffix(nil); s != "" {
 		t.Fatalf("nil plan must have no source suffix, got %q", s)

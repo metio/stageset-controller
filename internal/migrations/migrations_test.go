@@ -263,3 +263,21 @@ func TestValidateLadder(t *testing.T) {
 		})
 	}
 }
+
+// The ledger key is name@digest/action, so a name holding a delimiter would be
+// attributed to another migration when the key is parsed.
+func TestValidateMigration_NameDelimiters(t *testing.T) {
+	t.Parallel()
+	for name, wantErr := range map[string]bool{
+		"a@x":                 true,
+		"m/x":                 true,
+		"db.v2":               false,
+		"Add_Col":             false,
+		"backfill-ledger-2-0": false,
+	} {
+		err := ValidateMigration(&stagesv1.Migration{Name: name, To: "2.0.0"})
+		if (err != nil) != wantErr {
+			t.Errorf("name %q: err = %v, wantErr = %v", name, err, wantErr)
+		}
+	}
+}
