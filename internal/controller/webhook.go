@@ -89,8 +89,12 @@ func (v *StageSetValidator) SetupWebhookWithManager(mgr ctrl.Manager) error {
 // ValidateSpec is the single source of truth for spec validation, shared by
 // the admission webhook and the reconciler fallback (so a StageSet that slips
 // past a bypassed/disabled webhook still fails loudly). It enforces the action
-// oneof invariant and rejects reserved post-v1 fields.
+// oneof invariant, rejects a negative retryInterval, and rejects reserved
+// post-v1 fields.
 func ValidateSpec(ss *stagesv1.StageSet) error {
+	if err := validateRetryInterval(ss); err != nil {
+		return err
+	}
 	if err := ValidateStages(ss); err != nil {
 		return err
 	}
@@ -122,6 +126,15 @@ func ValidateSpec(ss *stagesv1.StageSet) error {
 		return err
 	}
 	return window.Validate(ss.Spec.UpdateWindows)
+}
+
+// validateRetryInterval rejects a negative spec.retryInterval. Zero stays valid
+// and means unset, so a stored object carrying 0s keeps reconciling.
+func validateRetryInterval(ss *stagesv1.StageSet) error {
+	if d := ss.Spec.RetryInterval; d != nil && d.Duration < 0 {
+		return fmt.Errorf("spec.retryInterval must not be negative, got %s; omit it or set 0s to retry at spec.interval", d.Duration)
+	}
+	return nil
 }
 
 // validateDependsOn rejects a dependency whose minVersion is not a semver, so the

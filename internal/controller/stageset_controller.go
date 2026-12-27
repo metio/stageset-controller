@@ -1629,9 +1629,13 @@ func (r *StageSetReconciler) effectiveInterval(ss *stagesv1.StageSet) time.Durat
 	return r.DefaultInterval
 }
 
+// retryInterval is the requeue cadence after a failed or held run:
+// spec.retryInterval when positive, otherwise the effective interval. A
+// zero/negative value is ignored because controller-runtime reads RequeueAfter 0
+// as "do not requeue", which would strand the run until an unrelated event.
 func (r *StageSetReconciler) retryInterval(ss *stagesv1.StageSet) time.Duration {
-	if ss.Spec.RetryInterval != nil {
-		return ss.Spec.RetryInterval.Duration
+	if d := ss.Spec.RetryInterval; d != nil && d.Duration > 0 {
+		return d.Duration
 	}
 	return r.effectiveInterval(ss)
 }
