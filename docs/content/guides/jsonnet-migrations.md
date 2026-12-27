@@ -99,12 +99,14 @@ spec:
       name: orders
   migrationsSourceRef:
     sourceRef:
+      apiVersion: jaas.metio.wtf/v1
       kind: JsonnetSnippet
       name: orders-migrations
   stages:
     - name: app
       migrationAnchor: db-pre        # the ladder's stage: db-pre resolves here
       sourceRef:
+        apiVersion: jaas.metio.wtf/v1
         kind: JsonnetSnippet
         name: orders
 ```

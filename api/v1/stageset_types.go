@@ -17,7 +17,8 @@ type StageSetSpec struct {
 	// +optional
 	Interval metav1.Duration `json:"interval,omitempty"`
 
-	// RetryInterval overrides Interval after a failed run.
+	// RetryInterval overrides Interval after a failed run. A zero value means
+	// unset and falls back to Interval; a negative value is refused.
 	// +optional
 	RetryInterval *metav1.Duration `json:"retryInterval,omitempty"`
 
@@ -240,6 +241,7 @@ type ErrorBudget struct {
 // Stage is one ordered, gated unit of a StageSet.
 type Stage struct {
 	// Name of the stage; unique within the StageSet, used as inventory key.
+	// At most 63 characters, because it is written as a label value.
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	// +required
 	Name string `json:"name"`
@@ -1088,7 +1090,8 @@ type ArtifactVersionRef struct {
 
 // Migration is a version-gated action ladder.
 type Migration struct {
-	// Name of the migration, for the idempotency ledger and Events.
+	// Name of the migration, for the idempotency ledger and Events. Must not
+	// contain "@" or "/", which delimit the ledger key.
 	// +required
 	Name string `json:"name"`
 
