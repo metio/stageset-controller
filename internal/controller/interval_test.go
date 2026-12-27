@@ -47,3 +47,34 @@ func TestRetryAndSteadyInterval_UseDefault(t *testing.T) {
 		t.Fatalf("steadyInterval with drift = %v, want 2m", got)
 	}
 }
+
+// A zero or negative retryInterval must never reach the requeue: controller-runtime
+// treats RequeueAfter 0 as "do not requeue", which strands a failed run.
+func TestRetryInterval_NonPositiveFallsBackToInterval(t *testing.T) {
+	t.Parallel()
+	r := &StageSetReconciler{DefaultInterval: 10 * time.Minute}
+	tests := []struct {
+		name     string
+		interval time.Duration
+		retry    time.Duration
+		want     time.Duration
+	}{
+		{"zero uses spec.interval", 2 * time.Minute, 0, 2 * time.Minute},
+		{"zero uses the default interval", 0, 0, 10 * time.Minute},
+		{"negative uses spec.interval", 2 * time.Minute, -time.Minute, 2 * time.Minute},
+		{"negative uses the default interval", 0, -time.Minute, 10 * time.Minute},
+		{"positive wins", 2 * time.Minute, 30 * time.Second, 30 * time.Second},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ss := &stagesv1.StageSet{Spec: stagesv1.StageSetSpec{
+				Interval:      metav1.Duration{Duration: tc.interval},
+				RetryInterval: &metav1.Duration{Duration: tc.retry},
+			}}
+			if got := r.retryInterval(ss); got != tc.want {
+				t.Fatalf("retryInterval = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

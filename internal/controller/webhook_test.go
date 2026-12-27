@@ -369,3 +369,31 @@ func TestValidateUpdate_DeletingObjectIsAdmitted(t *testing.T) {
 		t.Fatalf("update of a deleting StageSet must be admitted: %v", err)
 	}
 }
+
+func TestValidateSpec_RetryInterval(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		retry   *metav1.Duration
+		wantErr bool
+	}{
+		{"unset", nil, false},
+		{"zero means unset", &metav1.Duration{}, false},
+		{"positive", &metav1.Duration{Duration: time.Minute}, false},
+		{"negative", &metav1.Duration{Duration: -time.Second}, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ss := stageSetWith(nil)
+			ss.Spec.RetryInterval = tc.retry
+			err := ValidateSpec(ss)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("ValidateSpec err = %v, wantErr = %v", err, tc.wantErr)
+			}
+			if err != nil && !strings.Contains(err.Error(), "spec.retryInterval") {
+				t.Errorf("error should name spec.retryInterval, got: %v", err)
+			}
+		})
+	}
+}
