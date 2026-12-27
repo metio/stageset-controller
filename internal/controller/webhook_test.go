@@ -397,3 +397,40 @@ func TestValidateSpec_RetryInterval(t *testing.T) {
 		})
 	}
 }
+
+// StageSet and stage names are written as label values, which hold at most 63
+// characters.
+func TestValidateSpec_NameLengths(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		setName   string
+		stageName string
+		wantErr   string
+	}{
+		{"both at the limit", strings.Repeat("a", 63), strings.Repeat("s", 63), ""},
+		{"dotted StageSet name", "orders.v2", "app", ""},
+		{"StageSet name over the limit", strings.Repeat("a", 64), "app", "metadata.name"},
+		{"stage name over the limit", "orders", strings.Repeat("s", 64), "stage name"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ss := stageSetWith(nil)
+			ss.Name = tc.setName
+			ss.Spec.Stages[0].Name = tc.stageName
+			_, createErr := (&StageSetValidator{}).ValidateCreate(context.Background(), ss)
+			for via, err := range map[string]error{"ValidateSpec": ValidateSpec(ss), "ValidateCreate": createErr} {
+				if tc.wantErr == "" {
+					if err != nil {
+						t.Errorf("%s: unexpected error: %v", via, err)
+					}
+					continue
+				}
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || !strings.Contains(err.Error(), "63") {
+					t.Errorf("%s: want an error naming %q and the 63-character limit, got: %v", via, tc.wantErr, err)
+				}
+			}
+		})
+	}
+}
