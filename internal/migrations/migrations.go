@@ -90,14 +90,17 @@ func ValidateLadder(ladder []stagesv1.Migration) error {
 	return nil
 }
 
-// ValidateMigration checks a single migration is well-formed: a non-empty name,
-// a `to` that parses as a concrete semver, an optional `from` that parses as a
+// ValidateMigration checks a single migration is well-formed: a non-empty name
+// free of the ledger-key delimiters "@" and "/", a `to` that parses as a concrete semver, an optional `from` that parses as a
 // semver constraint, and each action setting exactly one verb with a unique
 // non-empty name (action names are the idempotency-ledger key). Shared by the
 // admission webhook (inline migrations) and the sourced-ladder content check.
 func ValidateMigration(m *stagesv1.Migration) error {
 	if m.Name == "" {
 		return fmt.Errorf("a migration has an empty name")
+	}
+	if strings.ContainsAny(m.Name, "@/") {
+		return fmt.Errorf("migration %q: name must not contain \"@\" or \"/\"; they delimit the idempotency-ledger key (name@digest/action)", m.Name)
 	}
 	if m.To == "" {
 		return fmt.Errorf("migration %q has an empty to", m.Name)

@@ -531,7 +531,8 @@ func dropSupersededLedger(entries []string, name, keep string, action bool) []st
 }
 
 // migEntryName returns the migration name from a "name@digest" migKey. Migration
-// names are DNS-1123 (no "@"), so the name is the part before the first "@".
+// names hold no "@" or "/" because migrations.ValidateMigration refuses them, so
+// the name is the part before the first "@".
 func migEntryName(migKey string) string {
 	if before, _, ok := strings.Cut(migKey, "@"); ok {
 		return before
