@@ -5,11 +5,13 @@ package controller
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -167,5 +169,122 @@ func TestAttemptRollback_TransientApplyErrorBacksOff(t *testing.T) {
 	}
 	if !apierrors.IsServiceUnavailable(err) {
 		t.Fatalf("the returned error should unwrap to the apiserver error, got %v", err)
+	}
+}
+
+// A re-apply the apiserver refuses for good stays terminal: the same objects get
+// the same answer on every retry.
+func TestAttemptRollback_TerminalApplyErrorIsUnavailable(t *testing.T) {
+	for name, applyErr := range map[string]error{
+		"forbidden": forbiddenErr(),
+		"invalid":   apierrors.NewInvalid(schema.GroupKind{Kind: "ConfigMap"}, "restored", nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := testClient(t)
+			ns := newNamespace(t, c)
+			s := newStoredRollback(t, c, ns, applyErr, nil, uConfigMap(ns, "restored"))
+
+			reason, _, err := s.attempt()
+			if err != nil || reason != ReasonPreviousRevisionUnavailable {
+				t.Fatalf("got reason=%q err=%v, want %q and no error", reason, err, ReasonPreviousRevisionUnavailable)
+			}
+		})
+	}
+}
+
+func (s storedRollback) revertStage() (ok bool, why string, err error) {
+	_, ok, why, err = s.r.rollbackStageToSnapshot(context.Background(), s.ss, &s.ss.Spec.Stages[0], 0,
+		s.runtimes[""].applier, s.r.Fetcher, s.recorder, rollbackScope{})
+	return ok, why, err
+}
+
+// A gate's rollback backs off on a transient re-apply error and holds, naming
+// the obstacle, on one that retry cannot fix.
+func TestRollbackStageToSnapshot_ClassifiesApplyError(t *testing.T) {
+	c := testClient(t)
+
+	ns := newNamespace(t, c)
+	s := newStoredRollback(t, c, ns, apierrors.NewServiceUnavailable("x"), nil, uConfigMap(ns, "restored"))
+	if ok, why, err := s.revertStage(); ok || !apierrors.IsServiceUnavailable(err) {
+		t.Fatalf("transient: got ok=%v why=%q err=%v, want the apiserver error", ok, why, err)
+	}
+
+	ns = newNamespace(t, c)
+	s = newStoredRollback(t, c, ns, apierrors.NewInvalid(schema.GroupKind{Kind: "ConfigMap"}, "restored", nil), nil, uConfigMap(ns, "restored"))
+	ok, why, err := s.revertStage()
+	if ok || err != nil || !strings.Contains(why, "re-applying the previous revision failed") {
+		t.Fatalf("terminal: got ok=%v why=%q err=%v, want a hold naming the re-apply", ok, why, err)
+	}
+}
+
+func uPVC(ns, name string, mode corev1.PersistentVolumeAccessMode, annotations map[string]string) *unstructured.Unstructured {
+	u := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1",
+		"kind":       "PersistentVolumeClaim",
+		"spec": map[string]any{
+			"accessModes": []any{string(mode)},
+			"resources":   map[string]any{"requests": map[string]any{"storage": "1Gi"}},
+		},
+	}}
+	u.SetNamespace(ns)
+	u.SetName(name)
+	u.SetAnnotations(annotations)
+	return u
+}
+
+// A PVC the current policy would recreate without allowDataLoss makes both
+// rollbacks refuse before anything is applied.
+func TestRollback_RefusesPVCRecreateWithoutAllowDataLoss(t *testing.T) {
+	c := testClient(t)
+	policy := &stagesv1.ConflictPolicy{Rules: []stagesv1.ConflictRule{recreateRule("PersistentVolumeClaim", "", false)}}
+	assertNotApplied := func(ns string) {
+		t.Helper()
+		err := c.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: "data"}, &corev1.PersistentVolumeClaim{})
+		if !apierrors.IsNotFound(err) {
+			t.Fatalf("a refused rollback must apply nothing, get PVC: %v", err)
+		}
+	}
+
+	ns := newNamespace(t, c)
+	s := newStoredRollback(t, c, ns, nil, policy, uPVC(ns, "data", corev1.ReadWriteOnce, nil))
+	reason, msg, err := s.attempt()
+	if err != nil || reason != ReasonPreviousRevisionUnavailable || !strings.Contains(msg, "conflict policy") {
+		t.Fatalf("attemptRollback: got reason=%q msg=%q err=%v", reason, msg, err)
+	}
+	assertNotApplied(ns)
+
+	ns = newNamespace(t, c)
+	s = newStoredRollback(t, c, ns, nil, policy, uPVC(ns, "data", corev1.ReadWriteOnce, nil))
+	ok, why, err := s.revertStage()
+	if ok || err != nil || !strings.Contains(why, "conflict policy") {
+		t.Fatalf("rollbackStageToSnapshot: got ok=%v why=%q err=%v", ok, why, err)
+	}
+	assertNotApplied(ns)
+}
+
+// A force token left in a stored snapshot is not an opt-in: the PVC falls to the
+// stage's policy, and the live claim is not deleted.
+func TestAttemptRollback_StaleForceTokenDoesNotRecreatePVC(t *testing.T) {
+	c := testClient(t)
+	ns := newNamespace(t, c)
+	live := uPVC(ns, "data", corev1.ReadOnlyMany, nil)
+	if err := c.Create(context.Background(), live); err != nil {
+		t.Fatalf("create PVC: %v", err)
+	}
+	s := newStoredRollback(t, c, ns, nil, nil,
+		uPVC(ns, "data", corev1.ReadWriteOnce, map[string]string{"stages.metio.wtf/force": "0123456789abcdef"}))
+
+	reason, msg, err := s.attempt()
+	if err != nil || reason != ReasonPreviousRevisionUnavailable {
+		t.Fatalf("got reason=%q msg=%q err=%v, want %q", reason, msg, err, ReasonPreviousRevisionUnavailable)
+	}
+	// envtest runs no controller that lifts the pvc-protection finalizer, so a
+	// deleted claim would linger with a deletion timestamp.
+	var got corev1.PersistentVolumeClaim
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: "data"}, &got); err != nil {
+		t.Fatalf("get PVC: %v", err)
+	}
+	if got.UID != live.GetUID() || got.DeletionTimestamp != nil {
+		t.Fatalf("the live PVC must survive, got uid=%s (was %s) deletionTimestamp=%v", got.UID, live.GetUID(), got.DeletionTimestamp)
 	}
 }

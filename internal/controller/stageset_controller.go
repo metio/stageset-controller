@@ -684,8 +684,8 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	// writtenAhead holds what each stage recorded this pass, so a rollback can
 	// track and prune it without re-reading the cached inventory.
 	writtenAhead := make(map[string][]inventory.ObjectRef, len(ss.Spec.Stages))
-	// The renders this run applied, written to the rollback store only if the
-	// whole run succeeds.
+	// The renders this run set out to apply, written to the rollback store only
+	// if the whole run succeeds.
 	var pendingRenders []renderedStage
 	applied := make(map[string]string, len(ss.Spec.Stages))
 	stageStatuses := make([]stagesv1.StageStatus, 0, len(ss.Spec.Stages))
@@ -934,6 +934,11 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			if verr := r.verifyStageImages(ctx, &ss, stage.Name, objects); verr != nil {
 				return r.failStage(ctx, patchHelper, &ss, stage.Name, opImageVerification, verr, stageStatuses, led)
 			}
+			if r.RollbackStore != nil && ss.Spec.RollbackOnFailure {
+				if rendered, ok := r.encodeRendered(&ss, stage.Name, ra.Digest, objects); ok {
+					pendingRenders = append(pendingRenders, rendered)
+				}
+			}
 			conflicts, cerr := apply.ResolveConflictHandling(objects, stage, apply.NewForceToken())
 			if cerr != nil {
 				return r.failStage(ctx, patchHelper, &ss, stage.Name, "conflict policy", cerr, stageStatuses, led)
@@ -953,11 +958,6 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			}
 			applySpan.End()
 			r.reportDrift(&ss, stage, changeSet, priorRevision, ra.Revision)
-			if r.RollbackStore != nil && ss.Spec.RollbackOnFailure {
-				if rendered, ok := r.encodeRendered(&ss, stage.Name, ra.Digest, objects); ok {
-					pendingRenders = append(pendingRenders, rendered)
-				}
-			}
 
 			// RECORD the applied set as the stage's inventory (write-ahead, before
 			// VERIFY). Pruning is deferred to a single cross-stage pass after all
@@ -1300,10 +1300,8 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			if rbErr != nil {
 				// Transient rollback failure (store outage, apiserver blip).
 				// The stage failure status is already written; back off and
-				// retry rather than masking it as terminal. The original
-				// loopErr still drives the requeue below if it's the stronger
-				// signal, but surfacing rbErr keeps the rollback-store outage
-				// visible in logs.
+				// retry the run, rollback included, rather than reporting it
+				// as terminal.
 				rbSpan.RecordError(rbErr)
 				rbSpan.SetStatus(codes.Error, "rollback transient failure")
 				rbSpan.End()

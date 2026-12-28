@@ -40,6 +40,35 @@ var newForceToken = func() string {
 // apply (see ResolveConflictHandling).
 func NewForceToken() string { return newForceToken() }
 
+// isMintedForceToken reports whether value has the shape newForceToken mints:
+// 16 lowercase hex characters.
+func isMintedForceToken(value string) bool {
+	if len(value) != 16 {
+		return false
+	}
+	for _, c := range value {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// StripConflictMarkers removes the markers an earlier ResolveConflictHandling
+// stamped on the objects, so resolving them again starts from the stage's
+// policy. A leftover force token would read as the explicit user opt-in, which
+// recreates the object whatever the policy says and skips the PVC/PV guard; a
+// leftover keep-existing marker would match the selector of any KeepExisting
+// sibling. A force value that is not token-shaped is the user's own and stays.
+func StripConflictMarkers(objects []*unstructured.Unstructured) {
+	for _, obj := range objects {
+		removeAnnotation(obj, keepExistingAnnotation)
+		if isMintedForceToken(obj.GetAnnotations()[forceAnnotation]) {
+			removeAnnotation(obj, forceAnnotation)
+		}
+	}
+}
+
 // Conflict-policy action values, matching the CRD enum.
 const (
 	conflictFail         = "Fail"
@@ -156,5 +185,19 @@ func setAnnotation(obj *unstructured.Unstructured, key, value string) {
 		ann = map[string]string{}
 	}
 	ann[key] = value
+	obj.SetAnnotations(ann)
+}
+
+// removeAnnotation drops key from obj, and the annotations map with it when
+// nothing else is left.
+func removeAnnotation(obj *unstructured.Unstructured, key string) {
+	ann := obj.GetAnnotations()
+	if _, ok := ann[key]; !ok {
+		return
+	}
+	delete(ann, key)
+	if len(ann) == 0 {
+		ann = nil
+	}
 	obj.SetAnnotations(ann)
 }

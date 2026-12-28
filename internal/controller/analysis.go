@@ -5,6 +5,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"time"
 
@@ -171,8 +172,9 @@ func rollbackAborted(ss *stagesv1.StageSet, stage *stagesv1.Stage, prior stagesv
 //
 // When the revert cannot happen, ok is false and why explains it in operator
 // terms — no snapshot was recorded, the revision is no longer fetchable, its
-// images no longer verify — so the caller's event names the actual obstacle
-// instead of guessing at the most common one.
+// images no longer verify, the conflict policy or the apiserver refuses the
+// re-apply — so the caller's event names the actual obstacle instead of guessing
+// at the most common one.
 func (r *StageSetReconciler) rollbackStageToSnapshot(ctx context.Context, ss *stagesv1.StageSet, stage *stagesv1.Stage, position int, applier *apply.Applier, fetcher *artifact.Fetcher, recorder *stageinv.Recorder, scope rollbackScope) (revision string, ok bool, why string, err error) {
 	var ref *stagesv1.StageArtifactRef
 	for i := range ss.Status.LastAppliedSnapshot {
@@ -198,7 +200,14 @@ func (r *StageSetReconciler) rollbackStageToSnapshot(ctx context.Context, ss *st
 		return "", false, rbMsg, nil
 	}
 	apply.StampStageLabel(objects, stagesv1.StageLabel, stage.Name)
-	if _, aerr := applier.Apply(ctx, ss.Name, ss.Namespace, objects, apply.ConflictHandling{}); aerr != nil {
+	conflicts, cerr := apply.ResolveConflictHandling(objects, stage, apply.NewForceToken())
+	if cerr != nil {
+		return "", false, fmt.Sprintf("conflict policy: %v", cerr), nil
+	}
+	if _, aerr := applier.Apply(ctx, ss.Name, ss.Namespace, objects, conflicts); aerr != nil {
+		if isTerminalRollbackApplyError(aerr) {
+			return "", false, fmt.Sprintf("re-applying the previous revision failed: %v", aerr), nil
+		}
 		return "", false, "", aerr
 	}
 	refs := make([]inventory.ObjectRef, 0, len(objects))
