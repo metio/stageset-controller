@@ -31,6 +31,9 @@ spec:
 
 ---
 
+A StageSet's own `metadata.name` is limited to 63 characters, because the controller
+writes it as a label value on everything the StageSet applies.
+
 ## Scheduling
 
 ```yaml
@@ -47,7 +50,8 @@ spec:
   re-resolves sources, re-asserts desired state (correcting drift), and prunes.
   **When omitted, the controller's `--default-interval` is used** (the chart's
   `controller.defaultInterval`, default `10m`), so most StageSets can leave it out.
-- **`retryInterval`** — retry cadence after a failure; falls back to `interval`.
+- **`retryInterval`** — retry cadence after a failure; falls back to `interval`
+  when omitted or `0s`. A negative value is refused.
 - **`driftDetectionInterval`** — a shorter cadence dedicated to healing out-of-band
   drift when you need it tighter than `interval`.
 - **`timeout`** — how long any one stage may take before it fails. **Defaults to
@@ -174,6 +178,9 @@ version. The migration fires only when the deployed version satisfies `from`
 *and* the run crosses up to `to`. See
 [versioned migrations](/gating/versioned-migrations/).
 
+A migration `name` must not contain `@` or `/`, which delimit its entries in the
+idempotency ledger.
+
 ## Rollback
 
 ```yaml
@@ -230,7 +237,7 @@ A recurring window uses `schedule` + `duration`; an absolute window uses
 ```yaml
 spec:
   stages:
-    - name: app                 # required; DNS-label, unique in the StageSet
+    - name: app                 # required; DNS-label of at most 63 characters, unique in the StageSet
       sourceRef:
         name: my-app            # required
         kind: ExternalArtifact  # default; also GitRepository/OCIRepository/Bucket

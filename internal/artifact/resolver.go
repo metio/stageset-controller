@@ -223,6 +223,26 @@ func IsProducerRef(ref stagesv1.SourceReference) bool {
 	return ref.Kind != "" && ref.Kind != externalArtifactKind && !isDirectSourceKind(ref)
 }
 
+// ValidateProducerRef refuses a producer reference without apiVersion, which can
+// never match a producer's back-pointer. The error wraps
+// ErrProducerAPIVersionRequired; callers prefix the location of the reference.
+func ValidateProducerRef(ref stagesv1.SourceReference) error {
+	if IsProducerRef(ref) && ref.APIVersion == "" {
+		return &producerRefError{kind: ref.Kind}
+	}
+	return nil
+}
+
+// producerRefError carries the author-facing wording of
+// ErrProducerAPIVersionRequired and still matches it through errors.Is.
+type producerRefError struct{ kind string }
+
+func (e *producerRefError) Error() string {
+	return fmt.Sprintf("kind %q is a producer reference and requires apiVersion (the API group identifies the producer's ExternalArtifact back-pointer)", e.kind)
+}
+
+func (e *producerRefError) Unwrap() error { return ErrProducerAPIVersionRequired }
+
 // isDirectSourceKind reports whether ref names a classic Flux source consumed
 // directly. The group must be the source-controller group (or unset, which
 // defaults to it).

@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	stagesv1 "github.com/metio/stageset-controller/api/v1"
 	"github.com/metio/stageset-controller/internal/actions"
@@ -569,6 +570,48 @@ func TestResolveMigrationLadder_InlineDuplicateNameRejected(t *testing.T) {
 	}
 	if got != nil {
 		t.Fatalf("no ladder should be returned on rejection, got %+v", got)
+	}
+}
+
+// TestResolveMigrationLadder_InlineNameWithDelimiterRejected covers the
+// reconciler-side fallback: "a@x" parses back from the ledger as "a", so
+// recording "a" would drop the entry of "a@x" and re-run its actions.
+func TestResolveMigrationLadder_InlineNameWithDelimiterRejected(t *testing.T) {
+	t.Parallel()
+	r := &StageSetReconciler{}
+	ss := &stagesv1.StageSet{Spec: stagesv1.StageSetSpec{
+		Migrations: []stagesv1.Migration{{Name: "a", To: "1.5.0"}, {Name: "a@x", To: "2.0.0"}},
+	}}
+	got, _, reason, _, err := r.resolveMigrationLadder(context.Background(), ss, nil)
+	if err != nil {
+		t.Fatalf("a delimiter in a name should be a terminal reason, not a transient error: %v", err)
+	}
+	if reason != ReasonInvalidSpec {
+		t.Fatalf("reason=%q, want %q", reason, ReasonInvalidSpec)
+	}
+	if got != nil {
+		t.Fatalf("no ladder should be returned on rejection, got %+v", got)
+	}
+}
+
+// A producer reference without apiVersion can never resolve, so it is a spec
+// error rather than a transient failure retried with backoff.
+func TestResolveMigrationLadder_ProducerRefWithoutAPIVersionIsInvalidSpec(t *testing.T) {
+	t.Parallel()
+	r := &StageSetReconciler{Client: fake.NewClientBuilder().WithScheme(watchScheme(t)).Build()}
+	ss := &stagesv1.StageSet{Spec: stagesv1.StageSetSpec{
+		MigrationsSourceRef: &stagesv1.MigrationsSource{SourceRef: stagesv1.SourceReference{Kind: "JsonnetSnippet", Name: "x"}},
+	}}
+	ss.Namespace = "ns"
+	_, _, reason, msg, err := r.resolveMigrationLadder(context.Background(), ss, nil)
+	if err != nil {
+		t.Fatalf("an unresolvable reference should be a terminal reason, not a transient error: %v", err)
+	}
+	if reason != ReasonInvalidSpec {
+		t.Fatalf("reason=%q, want %q", reason, ReasonInvalidSpec)
+	}
+	if !strings.Contains(msg, "apiVersion") {
+		t.Fatalf("message should name apiVersion, got %q", msg)
 	}
 }
 

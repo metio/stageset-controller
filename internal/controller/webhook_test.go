@@ -369,3 +369,149 @@ func TestValidateUpdate_DeletingObjectIsAdmitted(t *testing.T) {
 		t.Fatalf("update of a deleting StageSet must be admitted: %v", err)
 	}
 }
+
+func TestValidateSpec_RetryInterval(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		retry   *metav1.Duration
+		wantErr bool
+	}{
+		{"unset", nil, false},
+		{"zero means unset", &metav1.Duration{}, false},
+		{"positive", &metav1.Duration{Duration: time.Minute}, false},
+		{"negative", &metav1.Duration{Duration: -time.Second}, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ss := stageSetWith(nil)
+			ss.Spec.RetryInterval = tc.retry
+			err := ValidateSpec(ss)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("ValidateSpec err = %v, wantErr = %v", err, tc.wantErr)
+			}
+			if err != nil && !strings.Contains(err.Error(), "spec.retryInterval") {
+				t.Errorf("error should name spec.retryInterval, got: %v", err)
+			}
+		})
+	}
+}
+
+// StageSet and stage names are written as label values, which hold at most 63
+// characters.
+func TestValidateSpec_NameLengths(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		setName   string
+		stageName string
+		wantErr   string
+	}{
+		{"both at the limit", strings.Repeat("a", 63), strings.Repeat("s", 63), ""},
+		{"dotted StageSet name", "orders.v2", "app", ""},
+		{"StageSet name over the limit", strings.Repeat("a", 64), "app", "metadata.name"},
+		{"stage name over the limit", "orders", strings.Repeat("s", 64), "stage name"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ss := stageSetWith(nil)
+			ss.Name = tc.setName
+			ss.Spec.Stages[0].Name = tc.stageName
+			_, createErr := (&StageSetValidator{}).ValidateCreate(context.Background(), ss)
+			for via, err := range map[string]error{"ValidateSpec": ValidateSpec(ss), "ValidateCreate": createErr} {
+				if tc.wantErr == "" {
+					if err != nil {
+						t.Errorf("%s: unexpected error: %v", via, err)
+					}
+					continue
+				}
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || !strings.Contains(err.Error(), "63") {
+					t.Errorf("%s: want an error naming %q and the 63-character limit, got: %v", via, tc.wantErr, err)
+				}
+			}
+		})
+	}
+}
+
+func TestValidateSpec_InlineMigrationNameDelimiters(t *testing.T) {
+	t.Parallel()
+	for name, wantErr := range map[string]bool{"a@x": true, "m/x": true, "db.v2": false} {
+		ss := stageSetWith(nil)
+		ss.Spec.Version = &stagesv1.VersionSource{Value: "2.0.0"}
+		ss.Spec.Migrations = []stagesv1.Migration{{Name: name, To: "2.0.0"}}
+		if err := ValidateSpec(ss); (err != nil) != wantErr {
+			t.Errorf("migration name %q: err = %v, wantErr = %v", name, err, wantErr)
+		}
+	}
+}
+
+func TestValidateSpec_MigrationsSourceRefProducerRequiresAPIVersion(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		ref     stagesv1.SourceReference
+		wantErr bool
+	}{
+		{"producer without apiVersion", stagesv1.SourceReference{Kind: "JsonnetSnippet", Name: "x"}, true},
+		{"producer with apiVersion", stagesv1.SourceReference{APIVersion: "jaas.metio.wtf/v1", Kind: "JsonnetSnippet", Name: "x"}, false},
+		{"direct source", stagesv1.SourceReference{Name: "ea"}, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ss := stageSetWith(nil)
+			ss.Spec.Version = &stagesv1.VersionSource{Value: "2.0.0"}
+			ss.Spec.MigrationsSourceRef = &stagesv1.MigrationsSource{SourceRef: tc.ref}
+			err := ValidateSpec(ss)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("ValidateSpec err = %v, wantErr = %v", err, tc.wantErr)
+			}
+			if err != nil && (!strings.Contains(err.Error(), "spec.migrationsSourceRef.sourceRef") || !strings.Contains(err.Error(), "apiVersion")) {
+				t.Errorf("error should name the field and apiVersion, got: %v", err)
+			}
+		})
+	}
+}
+
+func TestValidateStages_ActionProducerRefRequiresAPIVersion(t *testing.T) {
+	t.Parallel()
+	job := func(ref stagesv1.SourceReference) []stagesv1.Action {
+		return []stagesv1.Action{{Name: "a", Job: &stagesv1.JobAction{SourceRef: ref}}}
+	}
+	apply := func(ref stagesv1.SourceReference) []stagesv1.Action {
+		return []stagesv1.Action{{Name: "a", Apply: &stagesv1.ApplyAction{SourceRef: ref}}}
+	}
+	positions := map[string]func(stagesv1.SourceReference) *stagesv1.StageSet{
+		"pre job": func(ref stagesv1.SourceReference) *stagesv1.StageSet {
+			return stageSetWith(&stagesv1.StageActions{Pre: job(ref)})
+		},
+		"post apply": func(ref stagesv1.SourceReference) *stagesv1.StageSet {
+			return stageSetWith(&stagesv1.StageActions{Post: apply(ref)})
+		},
+		"onFailure job": func(ref stagesv1.SourceReference) *stagesv1.StageSet {
+			return stageSetWith(&stagesv1.StageActions{OnFailure: job(ref)})
+		},
+		"onRollback apply": func(ref stagesv1.SourceReference) *stagesv1.StageSet {
+			ss := stageSetWith(nil)
+			ss.Spec.OnRollback = apply(ref)
+			return ss
+		},
+	}
+	for name, build := range positions {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			err := ValidateStages(build(stagesv1.SourceReference{Kind: "JsonnetSnippet", Name: "x"}))
+			if err == nil || !strings.Contains(err.Error(), "apiVersion") {
+				t.Errorf("a producer ref without apiVersion must be refused naming apiVersion, got: %v", err)
+			}
+			if err := ValidateStages(build(stagesv1.SourceReference{APIVersion: "jaas.metio.wtf/v1", Kind: "JsonnetSnippet", Name: "x"})); err != nil {
+				t.Errorf("a producer ref with apiVersion must validate: %v", err)
+			}
+			if err := ValidateStages(build(stagesv1.SourceReference{Name: "ea"})); err != nil {
+				t.Errorf("a direct ref without apiVersion must validate: %v", err)
+			}
+		})
+	}
+}

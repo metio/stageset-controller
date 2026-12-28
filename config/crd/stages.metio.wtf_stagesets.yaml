@@ -1138,8 +1138,9 @@ spec:
                         crossing up to To.
                       type: string
                     name:
-                      description: Name of the migration, for the idempotency ledger
-                        and Events.
+                      description: |-
+                        Name of the migration, for the idempotency ledger and Events. Must not
+                        contain "@" or "/", which delimit the ledger key.
                       type: string
                     stage:
                       description: |-
@@ -1622,7 +1623,9 @@ spec:
                 - Rollback
                 type: string
               retryInterval:
-                description: RetryInterval overrides Interval after a failed run.
+                description: |-
+                  RetryInterval overrides Interval after a failed run. A zero value means
+                  unset and falls back to Interval; a negative value is refused.
                 type: string
               rollbackOnFailure:
                 description: |-
@@ -3048,8 +3051,9 @@ spec:
                         unique across stage Names and MigrationAnchors within a StageSet.
                       type: string
                     name:
-                      description: Name of the stage; unique within the StageSet,
-                        used as inventory key.
+                      description: |-
+                        Name of the stage; unique within the StageSet, used as inventory key.
+                        At most 63 characters, because it is written as a label value.
                       pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                       type: string
                     onTimeout:

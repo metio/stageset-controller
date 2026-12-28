@@ -184,3 +184,18 @@ func TestFailStage_PermanentAPIError_TerminalRBACDenied(t *testing.T) {
 		t.Fatalf("Ready reason = %q, want %q", rr, ReasonRBACDenied)
 	}
 }
+
+// A retryInterval of 0s means "unset": the failure must still be retried.
+func TestFailResolution_Transient_ZeroRetryIntervalStillRequeues(t *testing.T) {
+	r, _, ns := newClassifyReconciler(t)
+	ss := createStageSetFor(t, r, ns, "transient-zero-retry")
+	ss.Spec.RetryInterval = &metav1.Duration{}
+	res, rerr := r.failResolution(context.Background(), newHelperFor(t, r, ss), ss, "stage-a",
+		stagesv1.SourceReference{Name: "ea"}, ns, fmt.Errorf("%w", artifact.ErrSourceNotReady))
+	if rerr != nil {
+		t.Fatalf("transient should not return an error here, got %v", rerr)
+	}
+	if res.RequeueAfter <= 0 {
+		t.Fatalf("retryInterval 0s must still requeue, got %+v", res)
+	}
+}

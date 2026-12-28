@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	stagesv1 "github.com/metio/stageset-controller/api/v1"
+	"github.com/metio/stageset-controller/internal/artifact"
 )
 
 // fileExts are the artifact file extensions parsed as migration definitions;
@@ -90,14 +91,18 @@ func ValidateLadder(ladder []stagesv1.Migration) error {
 	return nil
 }
 
-// ValidateMigration checks a single migration is well-formed: a non-empty name,
-// a `to` that parses as a concrete semver, an optional `from` that parses as a
-// semver constraint, and each action setting exactly one verb with a unique
-// non-empty name (action names are the idempotency-ledger key). Shared by the
+// ValidateMigration checks a single migration is well-formed: a non-empty name
+// free of the ledger-key delimiters "@" and "/", a `to` that parses as a concrete
+// semver, an optional `from` that parses as a semver constraint, and each action
+// setting exactly one verb with a unique non-empty name (action names are the
+// idempotency-ledger key) and an apiVersion on a producer sourceRef. Shared by the
 // admission webhook (inline migrations) and the sourced-ladder content check.
 func ValidateMigration(m *stagesv1.Migration) error {
 	if m.Name == "" {
 		return fmt.Errorf("a migration has an empty name")
+	}
+	if strings.ContainsAny(m.Name, "@/") {
+		return fmt.Errorf("migration %q: name must not contain \"@\" or \"/\"; they delimit the idempotency-ledger key (name@digest/action)", m.Name)
 	}
 	if m.To == "" {
 		return fmt.Errorf("migration %q has an empty to", m.Name)
@@ -126,9 +131,9 @@ func ValidateMigration(m *stagesv1.Migration) error {
 // validateMigrationActions applies the per-action invariants to one direction's
 // action list (up `actions` or the reverse `down` set): the count cap, exactly
 // one verb, a unique non-empty name (the idempotency-ledger key), no scope or
-// completionAnchor, and in-range retries. Action names must be unique within a
-// direction; the up and down sets are separate ledger namespaces, so a name may
-// repeat across them.
+// completionAnchor, in-range retries, and an apiVersion on a producer sourceRef.
+// Action names must be unique within a direction; the up and down sets are
+// separate ledger namespaces, so a name may repeat across them.
 func validateMigrationActions(migName, field string, actions []stagesv1.Action) error {
 	if len(actions) > MaxActionsPerMigration {
 		return fmt.Errorf("migration %q has %d %s, exceeding the limit of %d", migName, len(actions), field, MaxActionsPerMigration)
@@ -154,6 +159,16 @@ func validateMigrationActions(migName, field string, actions []stagesv1.Action) 
 		}
 		if a.Retries != nil && (*a.Retries < 0 || *a.Retries > MaxActionRetries) {
 			return fmt.Errorf("migration %q %s action %q has retries %d; it must be between 0 and %d", migName, field, a.Name, *a.Retries, MaxActionRetries)
+		}
+		if a.Job != nil {
+			if err := artifact.ValidateProducerRef(a.Job.SourceRef); err != nil {
+				return fmt.Errorf("migration %q %s action %q job.sourceRef: %w", migName, field, a.Name, err)
+			}
+		}
+		if a.Apply != nil {
+			if err := artifact.ValidateProducerRef(a.Apply.SourceRef); err != nil {
+				return fmt.Errorf("migration %q %s action %q apply.sourceRef: %w", migName, field, a.Name, err)
+			}
 		}
 	}
 	return nil
