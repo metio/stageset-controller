@@ -139,6 +139,12 @@ each reconcile, so it clears on its own once the cause does — a member recover
 the gate passes again. A metric the controller cannot read holds the wave (neither
 advancing nor halting) rather than guessing.
 
+A member that carries a
+[`rollback-to` pin](/gating/versioned-migrations/#pinning-the-version-with-rollback-to)
+is no regression. It is held back on purpose, so pinning one member by hand neither
+halts the fleet nor rolls its healthy siblings back. The wave stays open instead,
+and no later wave opens until the pin is gone.
+
 ## Roll back a regressed wave
 
 By default a regression only halts. Set `onRegression: Rollback` with a
@@ -160,6 +166,24 @@ reverts if it permits downgrades (`spec.version.allowDowngrade`) and the crossed
 migrations declare `down` actions; otherwise it refuses, and the fleet stays halted
 and says so. Unlike a manifest-only rollback, a member either unwinds its schema
 cleanly or refuses — never leaves the schema ahead of the code.
+
+The annotation is a
+[pin](/gating/versioned-migrations/#pinning-the-version-with-rollback-to): it holds
+each member at `previousVersion` until somebody removes it, and a member still below
+`previousVersion` moves up to it, so the whole wave ends on one version. The
+controller never removes it, not even when the rollout gets a new target or a
+member's source ships a newer release. While a member is pinned below its target its
+wave stays open and no later wave opens. Release a member once its source offers a
+release worth deploying:
+
+```shell
+kubectl annotate stageset <name> -n <namespace> stages.metio.wtf/rollback-to-
+```
+
+The pin holds the version and its migrations, not the manifests: the stages keep
+applying what their sources resolve, so revert the source as well. A member under
+`approvalMode: Always` waits for an approval of the downgrade as it does for any
+other version change.
 
 ## One rollout per StageSet
 

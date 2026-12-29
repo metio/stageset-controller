@@ -97,6 +97,14 @@ an inline `spec.version.value`, a field of a rendered object
 (`spec.version.fromArtifact`) — each reproducible from the source, so
 version-scoped verdicts are exact.
 
+A [`rollback-to` pin](/gating/versioned-migrations/#pinning-the-version-with-rollback-to)
+caps the version in the plan as it does in the controller, and a note names the pin
+and the version it holds back:
+
+```text
+  note: version pinned at 1.0.0 by annotation stages.metio.wtf/rollback-to; the source offers 2.0.0
+```
+
 ## Planning a fleet
 
 With `--all-namespaces` or `--selector`, `plan` covers many StageSets at once and

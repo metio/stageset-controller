@@ -41,5 +41,13 @@ Each member carries a mark: **✓** at the target version and Ready, **⚠** at 
 target but not Ready (regressed), **…** still on the old version and held awaiting its
 wave. When the rollout is halted, the halt reason and message print under the phase.
 
+A member held back by a
+[`rollback-to` pin](/gating/versioned-migrations/#pinning-the-version-with-rollback-to)
+is marked **…** and names the pin in place of the version it awaits:
+
+```text
+    … moodle-y/app                1.0.0  pinned by rollback-to 1.0.0
+```
+
 Membership is resolved the same way the controller resolves it (`selector` bounded by
 `namespaceSelector`), so the view matches what the rollout acts on.

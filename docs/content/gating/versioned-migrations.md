@@ -266,6 +266,55 @@ Preview a rollback before committing it with [`stagesetctl plan`](/cli/plan/),
 which lists what reverses and flags any irreversible boundary — so a downgrade that
 cannot be done safely is caught before merge rather than discovered as an incident.
 
+### Pinning the version with rollback-to
+
+Setting `spec.version` back is one way to roll back. The other is the
+`stages.metio.wtf/rollback-to` annotation, which holds the StageSet at a version
+while its source keeps offering a newer one:
+
+```shell
+kubectl annotate stageset <name> -n <namespace> \
+  stages.metio.wtf/rollback-to=1.0.0 --overwrite
+```
+
+The annotation is a pin: it caps the version until somebody removes it. While it
+names a version below the one `spec.version` resolves, the StageSet converges on
+the pinned version, whatever version is deployed:
+
+- **Deployed above the pin** — it rolls back through the `down` actions, under the
+  same `allowDowngrade` and irreversibility checks as any other downgrade.
+- **Deployed at the pin** — nothing runs, on this and every later reconcile.
+- **Deployed below the pin** — it upgrades to the pin through the up migrations,
+  and not past it.
+- **No recorded version** — it baselines at the pinned version.
+
+A pin equal to or above the version the source offers has no effect, and neither
+has a value that is not a semantic version. While the pin holds, the `Ready`
+message names the pinned version and the version the source offers.
+
+A newer release does not lift the pin. With the pin at `1.0.0`, a source that moves
+from `2.0.0` to `2.0.1` leaves the StageSet at version `1.0.0` with `Ready=True`,
+and no migration runs. Once the fixed release ships, remove the annotation:
+
+```shell
+kubectl annotate stageset <name> -n <namespace> stages.metio.wtf/rollback-to-
+```
+
+The source's version then applies again: the StageSet runs the up migrations it
+crosses and waits for a new approval where `approvalMode` asks for one.
+
+The pin has limits to plan for:
+
+- **It holds the version, not the manifests.** The stages keep applying what their
+  sources resolve, so the newer manifests run against the older schema for as long
+  as the pin stays. Revert the source as well when you roll back.
+- **The downgrade may need approval.** Under `approvalMode: OnMigrations`, when the
+  downgrade crosses a migration, and always under `Always`, it waits until
+  `stages.metio.wtf/approved-version` names the pinned version.
+- **It does not unwind a half-finished upgrade.** While an upgrade is incomplete,
+  `status.version` still records the old version. A pin at that version is no
+  transition, so the migrations the upgrade already completed stay in place.
+
 ## Sharing one ladder across StageSets
 
 Deploying the same application into many namespaces — one `StageSet` each — means
