@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/Masterminds/semver/v3"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/util/jsonpath"
 
@@ -16,6 +17,30 @@ import (
 // VersionLabel is the field spec.version.fromObject reads when no fieldPath is
 // set — the version travels inside the manifests regardless of source kind.
 const VersionLabel = "app.kubernetes.io/version"
+
+// RollbackToAnnotation pins a StageSet at or below the version it names.
+const RollbackToAnnotation = "stages.metio.wtf/rollback-to"
+
+// EffectiveVersion returns the version a reconcile converges on: the version the
+// source resolves, capped at the rollback-to pin. pinned reports that the pin is
+// in effect, which it is only while it is below the source's version. A pin equal
+// to the deployed version returns the recorded spelling, so "v1.0.0" on a StageSet
+// at "1.0.0" is no transition. A pin or source that is not a semver leaves the
+// source's version in place.
+func EffectiveVersion(ss *stagesv1.StageSet, source string) (version string, pinned bool) {
+	pin, err := semver.NewVersion(ss.Annotations[RollbackToAnnotation])
+	if err != nil {
+		return source, false
+	}
+	sourceV, err := semver.NewVersion(source)
+	if err != nil || !pin.LessThan(sourceV) {
+		return source, false
+	}
+	if current, cerr := semver.NewVersion(ss.Status.Version); cerr == nil && current.Equal(pin) {
+		return ss.Status.Version, true
+	}
+	return ss.Annotations[RollbackToAnnotation], true
+}
 
 // VersionStageIndex resolves which stage's rendered output carries the version.
 // A StageSet has one version all its stages converge on, so an empty stageRef

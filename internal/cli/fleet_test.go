@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	stagesv1 "github.com/metio/stageset-controller/api/v1"
+	"github.com/metio/stageset-controller/internal/actionplan"
 )
 
 // fleetViewMember creates a member StageSet and stamps its deployed version and
@@ -112,5 +113,38 @@ func TestFleet_JSONOutput(t *testing.T) {
 	}
 	if !strings.Contains(stdout, "\"kind\": \"FleetRollout\"") || !strings.Contains(stdout, "\"targetVersion\": \"2.0.0\"") {
 		t.Errorf("fleet -o json missing expected fields:\n%s", stdout)
+	}
+}
+
+func TestMemberState_PinnedMember(t *testing.T) {
+	member := func(version, pin string) *stagesv1.StageSet {
+		m := &stagesv1.StageSet{}
+		m.Status.Version = version
+		if pin != "" {
+			m.Annotations = map[string]string{actionplan.RollbackToAnnotation: pin}
+		}
+		apimeta.SetStatusCondition(&m.Status.Conditions, metav1.Condition{Type: conditionReady, Status: metav1.ConditionTrue, Reason: "Succeeded"})
+		return m
+	}
+	tests := []struct {
+		name, target string
+		member       *stagesv1.StageSet
+		wantAdopted  bool
+		wantState    string
+	}{
+		{name: "derived target, pinned", member: member("1.0.0", "1.0.0"), wantState: "1.0.0  pinned by rollback-to 1.0.0"},
+		{name: "derived target, not pinned", member: member("2.0.0", ""), wantAdopted: true, wantState: "2.0.0  Ready"},
+		{name: "explicit target, pinned below it", target: "2.0.0", member: member("1.0.0", "1.0.0"), wantState: "1.0.0  pinned by rollback-to 1.0.0"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fr := &stagesv1.FleetRollout{Spec: stagesv1.FleetRolloutSpec{TargetVersion: tt.target}}
+			if got := memberAdopted(fr, tt.member); got != tt.wantAdopted {
+				t.Errorf("memberAdopted = %v, want %v", got, tt.wantAdopted)
+			}
+			if got := memberState(fr, tt.member); got != tt.wantState {
+				t.Errorf("memberState = %q, want %q", got, tt.wantState)
+			}
+		})
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	stagesv1 "github.com/metio/stageset-controller/api/v1"
+	"github.com/metio/stageset-controller/internal/actionplan"
 	"github.com/metio/stageset-controller/internal/inventory"
 	"github.com/metio/stageset-controller/internal/stageinv"
 )
@@ -508,5 +509,46 @@ func TestPlan_FlagsStateBearingPrune(t *testing.T) {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("plan output missing %q:\n%s", want, stdout)
 		}
+	}
+}
+
+// TestPlan_HonoursRollbackPin proves the preview caps the version at rollback-to
+// the way the reconciler does: a rollback while the deployed version is above the
+// pin, and no transition once it is there.
+func TestPlan_HonoursRollbackPin(t *testing.T) {
+	cfg := envtestConfig(t)
+	c := testClient(t, cfg)
+	ns := makeNamespace(t, c, "planpin")
+	downgradeStageSet(t, c, ns, "app", true, true)
+	ss := getStageSetCLI(t, c, ns, "app")
+	ss.Spec.Version.Value = "2.0.0"
+	ss.Annotations = map[string]string{actionplan.RollbackToAnnotation: "1.0.0"}
+	if err := c.Update(context.Background(), ss); err != nil {
+		t.Fatalf("pin the StageSet: %v", err)
+	}
+	dir := writeSourceTree(t, map[string]string{"cm.yaml": configMapManifest(ns, "settings", nil)})
+	const note = "version pinned at 1.0.0 by annotation stages.metio.wtf/rollback-to; the source offers 2.0.0"
+
+	stdout, stderr, code := runCLI(t, cfg, "plan", "app", "-n", ns, "--source-dir", dir)
+	if code != exitDiff {
+		t.Fatalf("a pending rollback should exit %d, got %d (stderr=%s)\n%s", exitDiff, code, stderr, stdout)
+	}
+	for _, want := range []string{"2.0.0 → 1.0.0, downgrade", "rollback:", "schema-2", note} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("plan output missing %q:\n%s", want, stdout)
+		}
+	}
+
+	ss = getStageSetCLI(t, c, ns, "app")
+	ss.Status.Version = "1.0.0"
+	if err := c.Status().Update(context.Background(), ss); err != nil {
+		t.Fatalf("record the rolled-back version: %v", err)
+	}
+	stdout, stderr, code = runCLI(t, cfg, "plan", "app", "-n", ns, "--source-dir", dir)
+	if code != 0 {
+		t.Fatalf("a StageSet at its pin has nothing to run, got exit %d (stderr=%s)\n%s", code, stderr, stdout)
+	}
+	if !strings.Contains(stdout, "1.0.0 → 1.0.0") || !strings.Contains(stdout, note) {
+		t.Errorf("plan should show no transition and name the pin:\n%s", stdout)
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	stagesv1 "github.com/metio/stageset-controller/api/v1"
+	"github.com/metio/stageset-controller/internal/actionplan"
 )
 
 type fleetOptions struct {
@@ -172,13 +173,13 @@ func waveState(ws stagesv1.FleetWaveStatus) string {
 }
 
 // memberAdopted reports whether a member has reached its intended version: the
-// pinned spec.targetVersion when set, otherwise no advance awaiting approval (the
-// derived default).
+// pinned spec.targetVersion when set, otherwise no advance awaiting approval and no
+// rollback-to pin (the derived default).
 func memberAdopted(fr *stagesv1.FleetRollout, m *stagesv1.StageSet) bool {
 	if fr.Spec.TargetVersion != "" {
 		return m.Status.Version == fr.Spec.TargetVersion
 	}
-	return m.Status.PendingVersion == ""
+	return m.Status.PendingVersion == "" && m.Annotations[actionplan.RollbackToAnnotation] == ""
 }
 
 // memberMark is a one-glyph status for a member: adopted, regressed, or held.
@@ -199,6 +200,8 @@ func memberState(fr *stagesv1.FleetRollout, m *stagesv1.StageSet) string {
 		return orNoneVersion(m.Status.Version) + "  Ready"
 	case memberAdopted(fr, m):
 		return orNoneVersion(m.Status.Version) + "  not Ready (regressed)"
+	case m.Annotations[actionplan.RollbackToAnnotation] != "":
+		return orNoneVersion(m.Status.Version) + "  pinned by rollback-to " + m.Annotations[actionplan.RollbackToAnnotation]
 	default:
 		awaiting := m.Status.PendingVersion
 		if fr.Spec.TargetVersion != "" {
