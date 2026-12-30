@@ -618,3 +618,115 @@ func TestFleetRolloutQuerierHonoursAllowedHosts(t *testing.T) {
 		t.Fatalf("a host outside the allowlist must be refused, got %v", err)
 	}
 }
+
+// pinMember stamps rollback-to on a member, as an operator pinning it by hand does.
+func pinMember(t *testing.T, c client.Client, ns, name, version string) {
+	t.Helper()
+	ss := getStageSet(t, c, ns, name)
+	if ss.Annotations == nil {
+		ss.Annotations = map[string]string{}
+	}
+	ss.Annotations[rollbackToAnnotation] = version
+	if err := c.Update(context.Background(), ss); err != nil {
+		t.Fatalf("pin member %s: %v", name, err)
+	}
+}
+
+// TestFleetRollout_PinnedMember proves a member pinned by hand holds its wave open
+// without counting as a regression: no later wave opens past it, and its healthy
+// siblings are not rolled back. A sibling that breaks still halts the fleet.
+func TestFleetRollout_PinnedMember(t *testing.T) {
+	tests := []struct {
+		name, app, target string
+		// diverge moves the pinned member p or its sibling s after p was pinned.
+		diverge  func(t *testing.T, c client.Client, ns string)
+		wantHalt bool
+	}{
+		{
+			name: "derived target, reverted", app: "pin-derived",
+			diverge: func(t *testing.T, c client.Client, ns string) {
+				settleMember(t, c, ns, "p", "1.0.0")
+			},
+		},
+		{
+			name: "derived target, downgrade awaiting approval", app: "pin-awaiting",
+			diverge: func(t *testing.T, c client.Client, ns string) {
+				holdMember(t, c, ns, "p", "1.0.0")
+			},
+		},
+		{
+			name: "explicit target, reverted", app: "pin-target", target: "2.0.0",
+			diverge: func(t *testing.T, c client.Client, ns string) {
+				settleMember(t, c, ns, "p", "1.0.0")
+			},
+		},
+		{
+			name: "derived target, sibling breaks", app: "pin-sibling", wantHalt: true,
+			diverge: func(t *testing.T, c client.Client, ns string) {
+				settleMember(t, c, ns, "p", "1.0.0")
+				unsettleMember(t, c, ns, "s")
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := testClient(t)
+			ns := newNamespace(t, c)
+			fleetMember(t, c, ns, "p", tt.app, "0")
+			fleetMember(t, c, ns, "s", tt.app, "0")
+			fleetMember(t, c, ns, "b", tt.app, "1")
+			for _, m := range []string{"p", "s", "b"} {
+				holdMember(t, c, ns, m, "2.0.0")
+			}
+			soak := metav1.Duration{Duration: 30 * time.Minute}
+			fleet := "fleet-" + tt.app
+			fr := &stagesv1.FleetRollout{
+				Name: fleet,
+				Spec: stagesv1.FleetRolloutSpec{
+					TargetVersion:   tt.target,
+					PreviousVersion: "1.0.0",
+					OnRegression:    "Rollback",
+					Selector:        appSelector(tt.app),
+					Waves: []stagesv1.FleetWave{
+						{Name: "canary", Selector: ringSelector("0"), Soak: &soak},
+						{Name: "broad", Selector: ringSelector("1")},
+					},
+				},
+			}
+			if err := c.Create(context.Background(), fr); err != nil {
+				t.Fatalf("create FleetRollout: %v", err)
+			}
+			t0 := time.Date(2026, 7, 19, 12, 0, 0, 0, time.UTC)
+			reconcileFleetAt(t, c, fleet, t0, nil)
+			settleMember(t, c, ns, "p", "2.0.0")
+			settleMember(t, c, ns, "s", "2.0.0")
+			reconcileFleetAt(t, c, fleet, t0, nil)
+			if getFleet(t, c, fleet).Status.Waves[0].SoakUntil == nil {
+				t.Fatal("the canary wave should be soaking")
+			}
+
+			pinMember(t, c, ns, "p", "1.0.0")
+			tt.diverge(t, c, ns)
+			for i := range 3 {
+				reconcileFleetAt(t, c, fleet, t0.Add(time.Duration(31+i)*time.Minute), nil)
+				if got := memberApproved(t, c, ns, "b"); got != "" {
+					t.Fatalf("reconcile %d approved %q for the wave behind a pinned member", i+1, got)
+				}
+				halted := getFleet(t, c, fleet).Status.Phase == stagesv1.FleetHalted
+				if i == 0 && halted != tt.wantHalt {
+					t.Fatalf("halted = %v on the first reconcile after the change, want %v", halted, tt.wantHalt)
+				}
+				if halted && !tt.wantHalt {
+					t.Fatalf("reconcile %d halted the fleet on a pinned member", i+1)
+				}
+			}
+			wantPin := ""
+			if tt.wantHalt {
+				wantPin = "1.0.0"
+			}
+			if got := getStageSet(t, c, ns, "s").Annotations[rollbackToAnnotation]; got != wantPin {
+				t.Fatalf("sibling rollback-to = %q, want %q", got, wantPin)
+			}
+		})
+	}
+}

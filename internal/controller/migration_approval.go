@@ -4,11 +4,11 @@
 package controller
 
 import (
-	"github.com/Masterminds/semver/v3"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	stagesv1 "github.com/metio/stageset-controller/api/v1"
+	"github.com/metio/stageset-controller/internal/actionplan"
 )
 
 // approvedVersionAnnotation approves a held version transition: its value is the
@@ -17,37 +17,13 @@ import (
 // this annotation equals the desired version (reason AwaitingApproval until then).
 const approvedVersionAnnotation = "stages.metio.wtf/approved-version"
 
-// rollbackToAnnotation directs a downgrade: when its value is a version below the
-// deployed status.version, it overrides the source-resolved desired version, so
-// the controller rolls the StageSet back to it via the downgrade path (subject to
-// spec.version.allowDowngrade and the crossed migrations' down actions). A
-// FleetRollout stamps it on regression when onRegression is Rollback; an operator
-// can stamp it by hand for a manual rollback. It self-clears in effect: once the
-// version reaches the target it is no longer below current, so it stops applying.
-const rollbackToAnnotation = "stages.metio.wtf/rollback-to"
-
-// rollbackDirective returns the version a rollback-to annotation directs the
-// StageSet down to, or "" when there is none in effect — the annotation is unset,
-// unparseable, or not below the deployed version. Overriding the source-resolved
-// desired version with a lower one is what engages the downgrade path.
-func rollbackDirective(ss *stagesv1.StageSet) string {
-	rb := ss.Annotations[rollbackToAnnotation]
-	if rb == "" || ss.Status.Version == "" {
-		return ""
-	}
-	rbV, err := semver.NewVersion(rb)
-	if err != nil {
-		return ""
-	}
-	curV, err := semver.NewVersion(ss.Status.Version)
-	if err != nil {
-		return ""
-	}
-	if rbV.LessThan(curV) {
-		return rb
-	}
-	return ""
-}
+// rollbackToAnnotation caps the version a StageSet converges on until somebody
+// removes it. A StageSet above it rolls back through the downgrade path (subject to
+// spec.version.allowDowngrade and the crossed migrations' down actions), and
+// removing it lets the source's version apply again. A FleetRollout stamps it on
+// regression when onRegression is Rollback; an operator can stamp it by hand for a
+// manual rollback. The controller itself never removes it.
+const rollbackToAnnotation = actionplan.RollbackToAnnotation
 
 // versionApprovalNeeded reports whether a version transition must be approved
 // before it proceeds, per spec.version.approvalMode. Baselining (first adoption)

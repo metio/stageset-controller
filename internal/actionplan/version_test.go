@@ -111,3 +111,39 @@ func TestVersionStageIndex(t *testing.T) {
 		})
 	}
 }
+
+func TestEffectiveVersion(t *testing.T) {
+	tests := []struct {
+		name, pin, source, deployed string
+		want                        string
+		wantPinned                  bool
+	}{
+		{name: "no annotation follows the source", source: "2.0.0", deployed: "1.0.0", want: "2.0.0"},
+		{name: "deployed above the pin", pin: "1.0.0", source: "2.0.0", deployed: "2.0.0", want: "1.0.0", wantPinned: true},
+		{name: "deployed at the pin", pin: "1.0.0", source: "2.0.0", deployed: "1.0.0", want: "1.0.0", wantPinned: true},
+		{name: "deployed at the pin keeps the recorded spelling", pin: "v1.0.0", source: "2.0.0", deployed: "1.0.0", want: "1.0.0", wantPinned: true},
+		{name: "deployed below the pin", pin: "2.0.0", source: "3.0.0", deployed: "1.0.0", want: "2.0.0", wantPinned: true},
+		{name: "no recorded version", pin: "1.0.0", source: "2.0.0", want: "1.0.0", wantPinned: true},
+		{name: "unparseable recorded version", pin: "1.0.0", source: "2.0.0", deployed: "latest", want: "1.0.0", wantPinned: true},
+		{name: "pin equal to the source", pin: "2.0.0", source: "2.0.0", deployed: "1.0.0", want: "2.0.0"},
+		{name: "pin equal to the source in another spelling", pin: "v2.0.0", source: "2.0.0", deployed: "1.0.0", want: "2.0.0"},
+		{name: "pin above the source", pin: "3.0.0", source: "2.0.0", deployed: "2.0.0", want: "2.0.0"},
+		{name: "unparseable pin", pin: "previous", source: "2.0.0", deployed: "2.0.0", want: "2.0.0"},
+		{name: "unparseable source", pin: "1.0.0", source: "latest", deployed: "2.0.0", want: "latest"},
+		{name: "unresolved source", pin: "1.0.0", deployed: "2.0.0"},
+		{name: "prerelease pin is below its release", pin: "2.0.0-rc.1", source: "2.0.0", deployed: "2.0.0", want: "2.0.0-rc.1", wantPinned: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ss := &stagesv1.StageSet{}
+			if tt.pin != "" {
+				ss.Annotations = map[string]string{RollbackToAnnotation: tt.pin}
+			}
+			ss.Status.Version = tt.deployed
+			got, pinned := EffectiveVersion(ss, tt.source)
+			if got != tt.want || pinned != tt.wantPinned {
+				t.Fatalf("EffectiveVersion = (%q, %v), want (%q, %v)", got, pinned, tt.want, tt.wantPinned)
+			}
+		})
+	}
+}

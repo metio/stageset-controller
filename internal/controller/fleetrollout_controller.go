@@ -208,15 +208,15 @@ func (r *FleetRolloutReconciler) reconcile(ctx context.Context, fr *stagesv1.Fle
 		fr.Status.Waves[w] = ws
 	}
 
-	// Pass 2: walk waves in order. A wave that had begun soaking but is no longer
-	// settled has a member that regressed → halt the fleet. A wave passes when it
+	// Pass 2: walk waves in order. A wave that had begun soaking and has a member
+	// that regressed halts the fleet. A wave passes when it
 	// is settled, its soak has elapsed, and its health gate (if any) is satisfied;
 	// a gate the scalar violates halts the fleet. Open every wave through the first
 	// not-yet-passed one; the rest stay held.
 	firstOpen := -1
 	for w := range fr.Spec.Waves {
 		ws := &fr.Status.Waves[w]
-		if prior[ws.Name].SoakUntil != nil && !ws.Settled {
+		if prior[ws.Name].SoakUntil != nil && waveRegressed(fr, waveMembers[w]) {
 			return r.halt(ctx, fr, ws.Name, waveMembers[w],
 				fmt.Sprintf("wave %q regressed: a member is no longer adopted and Ready", ws.Name))
 		}
@@ -462,11 +462,32 @@ func waveStatus(fr *stagesv1.FleetRollout, name string, members []stagesv1.Stage
 	return ws
 }
 
+// waveRegressed reports whether a member of a wave that had settled is no longer
+// adopted and Ready. A member carrying a rollback-to pin is held back on purpose:
+// it keeps the wave unsettled, but it is no regression, so pinning one member does
+// not roll its healthy siblings back.
+func waveRegressed(fr *stagesv1.FleetRollout, members []stagesv1.StageSet) bool {
+	for i := range members {
+		if rollbackPinned(&members[i]) {
+			continue
+		}
+		if adopted, ready := memberProgress(fr, &members[i]); !adopted || !ready {
+			return true
+		}
+	}
+	return false
+}
+
+// rollbackPinned reports whether a member carries a rollback-to pin.
+func rollbackPinned(ss *stagesv1.StageSet) bool {
+	return ss.Annotations[rollbackToAnnotation] != ""
+}
+
 // memberProgress reports whether a StageSet has adopted its intended version and is
 // healthy at its current spec — Ready, fully reconciled, with no new revision held
 // back (the same "usable" predicate dependenciesReady applies to a dependency).
 // "Adopted" means the pinned target (spec.targetVersion) is deployed, or — when the
-// target is derived — the member has no advance awaiting approval.
+// target is derived — the member has no advance awaiting approval and no pin.
 func memberProgress(fr *stagesv1.FleetRollout, ss *stagesv1.StageSet) (adopted, ready bool) {
 	adopted = fleetAdopted(fr, ss)
 	ready = isReady(ss) &&
@@ -488,12 +509,14 @@ func fleetApprovalVersion(fr *stagesv1.FleetRollout, ss *stagesv1.StageSet) stri
 
 // fleetAdopted reports whether a member has reached its intended version: equal to
 // the pinned target when set, otherwise no advance awaiting approval (the derived
-// default — the member has caught up to what its source offers).
+// default — the member has caught up to what its source offers). A member under a
+// rollback-to pin awaits nothing either, yet it is held below its source's version,
+// so it does not count as adopted.
 func fleetAdopted(fr *stagesv1.FleetRollout, ss *stagesv1.StageSet) bool {
 	if fr.Spec.TargetVersion != "" {
 		return ss.Status.Version == fr.Spec.TargetVersion
 	}
-	return ss.Status.PendingVersion == ""
+	return ss.Status.PendingVersion == "" && !rollbackPinned(ss)
 }
 
 // fleetVersionLabel is the version shown in status/events: the pinned target when

@@ -9,6 +9,31 @@ release that needs action gets a section below, headed by its calendar version; 
 release with no section needs no migration — a plain upgrade (bump the chart's
 `appVersion` or pull the new image tag) suffices.
 
+## After 2026.12.28102624
+
+A `stages.metio.wtf/rollback-to` annotation now holds a StageSet at the version it
+names until somebody removes it. It used to apply only while the deployed version
+was above it, so a StageSet that kept the annotation moved between the two versions
+on alternate reconciles and ran the `up` and `down` migrations each time.
+
+A `FleetRollout` with `onRegression: Rollback` stamps the annotation on the members
+it rolls back. List the StageSets that carry one:
+
+```shell
+kubectl get stagesets --all-namespaces \
+  -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,ROLLBACK-TO:.metadata.annotations.stages\.metio\.wtf/rollback-to'
+```
+
+Remove it wherever the version should follow the source again:
+
+```shell
+kubectl annotate stageset <name> -n <namespace> stages.metio.wtf/rollback-to-
+```
+
+A `FleetRollout` without `spec.targetVersion` no longer counts a member that carries
+the annotation as adopted, so no later wave opens past it. See
+[Pinning the version with rollback-to](/gating/versioned-migrations/#pinning-the-version-with-rollback-to).
+
 ## After 2026.12.23230309
 
 A run whose prune or stage teardown fails now reports `Ready=False` with the

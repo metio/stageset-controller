@@ -476,13 +476,26 @@ func planRollback(ss *stagesv1.StageSet, desired string) (steps []rollbackStep, 
 	return steps, downgrade, notes
 }
 
-// resolvePlanVersion resolves spec.version for the preview from an inline value or
+// resolvePlanVersion returns the version the next reconcile converges on: the
+// source's version, capped at a rollback-to pin exactly as the reconciler caps it.
+// The note names the pin while it is in effect, or says why the source's version
+// could not be resolved.
+func resolvePlanVersion(ss *stagesv1.StageSet, renders map[string]preview.StageRender) (string, string) {
+	source, note := resolveSourceVersion(ss, renders)
+	version, pinned := actionplan.EffectiveVersion(ss, source)
+	if pinned {
+		note = fmt.Sprintf("version pinned at %s by annotation %s; the source offers %s", version, actionplan.RollbackToAnnotation, source)
+	}
+	return version, note
+}
+
+// resolveSourceVersion resolves spec.version for the preview from an inline value or
 // a field of a rendered object; it returns the version and, when it cannot
 // resolve one, a note explaining why (so version-scoped verdicts are read with
 // that caveat). It never reads the live deployed object — fromObject reads the
 // version off the freshly rendered manifests, the same object the reconciler
 // builds — so the result is reproducible from the source.
-func resolvePlanVersion(ss *stagesv1.StageSet, renders map[string]preview.StageRender) (string, string) {
+func resolveSourceVersion(ss *stagesv1.StageSet, renders map[string]preview.StageRender) (string, string) {
 	v := ss.Spec.Version
 	switch {
 	case v == nil:

@@ -33,6 +33,9 @@ type migrationPlan struct {
 	versionSet bool
 	desired    string
 	baseline   bool
+	// pinnedBelow is the version the source resolves while a rollback-to pin
+	// holds desired below it, and empty when no pin is in effect.
+	pinnedBelow string
 	// downgrade is true when desired < current: pending holds the crossed
 	// boundaries in unwind order (descending), and execution runs each
 	// migration's Down actions instead of Actions.
@@ -137,24 +140,22 @@ func (r *StageSetReconciler) planVersionMigrations(ctx context.Context, ss *stag
 	if ss.Spec.Version == nil {
 		return &migrationPlan{versionSet: false}, "", "", nil
 	}
-	desired, err := r.resolveDesiredVersion(ctx, ss, resolved, fetcher)
+	source, err := r.resolveDesiredVersion(ctx, ss, resolved, fetcher)
 	if err != nil {
 		if errors.Is(err, errInvalidVersion) {
 			return nil, ReasonInvalidVersion, err.Error(), nil
 		}
 		return nil, "", "", err // transient (fetch)
 	}
-	// A rollback-to directive (from a FleetRollout on regression, or an operator by
-	// hand) overrides the source-resolved version with a lower one, engaging the
-	// downgrade path to unwind the StageSet back to it.
-	if rb := rollbackDirective(ss); rb != "" {
-		desired = rb
-	}
+	desired, pinned := actionplan.EffectiveVersion(ss, source)
 	desiredV, err := semver.NewVersion(desired)
 	if err != nil {
 		return nil, ReasonInvalidVersion, fmt.Sprintf("desired version %q is not a semver: %v", desired, err), nil
 	}
 	plan := &migrationPlan{versionSet: true, desired: desired}
+	if pinned {
+		plan.pinnedBelow = source
+	}
 
 	current := ss.Status.Version
 	if current == "" {
@@ -168,7 +169,11 @@ func (r *StageSetReconciler) planVersionMigrations(ctx context.Context, ss *stag
 	}
 	switch {
 	case desiredV.LessThan(currentV):
-		return r.planDowngrade(ctx, ss, fetcher, currentV, desiredV, desired)
+		down, reason, msg, derr := r.planDowngrade(ctx, ss, fetcher, currentV, desiredV, desired)
+		if down != nil {
+			down.pinnedBelow = plan.pinnedBelow
+		}
+		return down, reason, msg, derr
 	case desiredV.Equal(currentV):
 		return plan, "", "", nil // no transition
 	}

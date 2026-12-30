@@ -1453,6 +1453,10 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	// succeeded, so a future failure starts its escalation from zero.
 	ss.Status.ActionFailureCount = 0
 	syncedMsg := fmt.Sprintf("Applied and verified %d stage(s)", len(ss.Spec.Stages))
+	if migPlan.pinnedBelow != "" {
+		syncedMsg += fmt.Sprintf("; version pinned at %s by annotation %s while the source offers %s, whose manifests stay applied: remove the annotation once the source ships a release to deploy",
+			migPlan.desired, rollbackToAnnotation, migPlan.pinnedBelow)
+	}
 	prevReady := readyConditionSnapshot(&ss)
 	r.setReady(&ss, metav1.ConditionTrue, ReasonReady, syncedMsg)
 	if err := r.patchStatus(ctx, patchHelper, &ss); err != nil {
