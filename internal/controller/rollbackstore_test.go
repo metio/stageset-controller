@@ -6,6 +6,7 @@ package controller
 import (
 	"context"
 	"net/http"
+	"reflect"
 	"testing"
 	"time"
 
@@ -126,5 +127,58 @@ func TestAttemptRollback_StoreSurvivesProducerGC(t *testing.T) {
 	rec, ok := records["stage-a"]
 	if !ok || len(rec.Refs) != 1 || rec.Refs[0].Name != "restored" {
 		t.Fatalf("stage-a inventory should record the restored object, got %+v", rec)
+	}
+}
+
+// A stored render carries the user's annotations but not the conflict markers of
+// the apply it was captured from.
+func TestReconcile_RollbackStore_StoresNoConflictMarkers(t *testing.T) {
+	c := testClient(t)
+	ns := newNamespace(t, c)
+	annotated := func(name, annotations string) string {
+		return "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: " + name + "\n  namespace: " + ns +
+			"\n  annotations:\n" + annotations + "data:\n  key: v\n"
+	}
+	servedArtifact(t, c, ns, "ea", "", map[string]string{
+		"recreate.yaml": annotated("recreate", "    example.com/note: r\n"),
+		"keep.yaml":     annotated("keep", "    example.com/note: k\n"),
+		"user.yaml":     annotated("user", "    example.com/note: u\n    stages.metio.wtf/force: enabled\n"),
+	})
+	store := newFakeStore()
+	r := storeReconciler(c, store, &capturingRecorder{})
+	ss := lastGoodStageSet(ns, "store-markers", stagesv1.Stage{
+		Name: "stage-a", SourceRef: stagesv1.SourceReference{Name: "ea"},
+		ConflictPolicy: &stagesv1.ConflictPolicy{Rules: []stagesv1.ConflictRule{
+			recreateRule("ConfigMap", "recreate", false),
+			{Target: stagesv1.ConflictTarget{Name: "keep"}, Action: "KeepExisting"},
+		}},
+	})
+	if err := c.Create(context.Background(), ss); err != nil {
+		t.Fatalf("create StageSet: %v", err)
+	}
+	if _, err := driveReconcile(r, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ss)}); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+
+	if len(store.data) != 1 {
+		t.Fatalf("the run should store one render, got %d", len(store.data))
+	}
+	got := map[string]map[string]string{}
+	for _, data := range store.data {
+		objects, err := decodeObjects(data)
+		if err != nil {
+			t.Fatalf("decode stored render: %v", err)
+		}
+		for _, o := range objects {
+			got[o.GetName()] = o.GetAnnotations()
+		}
+	}
+	want := map[string]map[string]string{
+		"recreate": {"example.com/note": "r"},
+		"keep":     {"example.com/note": "k"},
+		"user":     {"example.com/note": "u", "stages.metio.wtf/force": "enabled"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("stored annotations = %v, want %v", got, want)
 	}
 }

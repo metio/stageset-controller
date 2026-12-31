@@ -71,3 +71,15 @@ Recreating a `PersistentVolumeClaim` or `PersistentVolume` destroys data, so a
 
 Without `allowDataLoss: true`, a `Recreate` rule targeting a PVC/PV is rejected —
 a guardrail against accidentally wiping a volume.
+
+## Conflicts during a rollback
+
+`rollbackOnFailure` and a promotion gate's `onFailure: Rollback` re-apply the
+previous revision under the stage's **current** conflict policy. `KeepExisting`
+objects stay as they are, and `Recreate` objects are deleted and re-created when
+the previous revision differs in an immutable field.
+
+A `Recreate` rule that matches a PVC/PV of the previous revision without
+`allowDataLoss: true` makes the rollback refuse: `rollbackOnFailure` reports
+[`PreviousRevisionUnavailable`](/runbooks/previousrevisionunavailable/), and a
+promotion gate holds the stage at the failing revision.

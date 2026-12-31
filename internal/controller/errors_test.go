@@ -9,8 +9,10 @@ import (
 	"strings"
 	"testing"
 
+	ssaerrors "github.com/fluxcd/pkg/ssa/errors"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	stagesv1 "github.com/metio/stageset-controller/api/v1"
@@ -172,6 +174,36 @@ func TestIsTransientDecryptError(t *testing.T) {
 			t.Parallel()
 			if got := isTransientDecryptError(tc.err); got != tc.want {
 				t.Fatalf("isTransientDecryptError(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestIsTerminalRollbackApplyError(t *testing.T) {
+	t.Parallel()
+	gr := schema.GroupResource{Resource: "x"}
+	invalid := apierrors.NewInvalid(schema.GroupKind{Kind: "X"}, "x", nil)
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"forbidden", forbiddenErr(), true},
+		{"nomatch", noMatchErr(), true},
+		{"invalid", invalid, true},
+		{"dry-run invalid", ssaerrors.NewDryRunErr(invalid, &unstructured.Unstructured{}), true},
+		{"wrapped invalid", fmt.Errorf("apply: %w", invalid), true},
+		{"service unavailable", apierrors.NewServiceUnavailable("x"), false},
+		{"timeout", apierrors.NewTimeoutError("x", 1), false},
+		{"too many requests", apierrors.NewTooManyRequests("x", 1), false},
+		{"conflict", apierrors.NewConflict(gr, "x", errors.New("c")), false},
+		{"internal error", apierrors.NewInternalError(errors.New("x")), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := isTerminalRollbackApplyError(tc.err); got != tc.want {
+				t.Fatalf("isTerminalRollbackApplyError(%v) = %v, want %v", tc.err, got, tc.want)
 			}
 		})
 	}

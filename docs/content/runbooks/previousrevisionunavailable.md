@@ -20,6 +20,14 @@ Rollback is best-effort by contract: it works exactly when producers retain. Com
 - the run used [SOPS decryption](/security/encryption/) and the key Secret was rotated
   or deleted — rollback re-runs decryption rather than restoring plaintext, so it
   fails closed when the key is gone, even for a revision the rollback store holds
+- the apiserver permanently rejects re-applying the previous revision: the
+  ServiceAccount lacks a verb (`Forbidden`), a kind is no longer registered, or an
+  object is `Invalid`, for example an immutable-field conflict on an object whose
+  [conflict policy](/defining-a-release/conflict-policies/) is `Fail`
+- a `Recreate` rule matches a `PersistentVolumeClaim` or `PersistentVolume` of the
+  previous revision without `allowDataLoss: true`
+
+A **transient apiserver error** during the re-apply (a 503, a timeout) is _not_ reported as `PreviousRevisionUnavailable`. The controller backs off and retries the run, rollback included.
 
 A configured external rollback store changes the failure shape rather than masking it:
 

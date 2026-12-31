@@ -94,9 +94,10 @@ type renderedStage struct {
 	data          []byte
 }
 
-// encodeRendered captures a stage's rendered output as applied. An encoding
-// failure is evented, not fatal, and reports false: rollback can still fall back
-// to re-fetch.
+// encodeRendered captures a stage's rendered output: labelled and digest-pinned,
+// but without the conflict markers, which belong to one apply. It must be called
+// before ResolveConflictHandling stamps them. An encoding failure is evented, not
+// fatal, and reports false: rollback can still fall back to re-fetch.
 func (r *StageSetReconciler) encodeRendered(ss *stagesv1.StageSet, stage, digest string, objects []*unstructured.Unstructured) (renderedStage, bool) {
 	data, err := encodeObjects(objects)
 	if err != nil {
@@ -199,7 +200,8 @@ func rollbackPrunes(ss *stagesv1.StageSet, scope rollbackScope, restored map[str
 // attemptRollback restores the last-good revisions recorded in
 // status.lastAppliedSnapshot: re-fetch each (digest-verified), re-render under
 // the CURRENT spec (its path, patches, and a live re-read of postBuild
-// substitution), and re-apply in forward order. Each restored stage first
+// substitution), and re-apply in forward order under the stage's current
+// conflict policy, as the forward path does. Each restored stage first
 // records the union of what it restored and what it tracked; once every stage is
 // restored, the objects the failed revision added are deleted under each
 // stage's identity (see rollbackPrunes) and each inventory is narrowed to the
@@ -212,7 +214,9 @@ func rollbackPrunes(ss *stagesv1.StageSet, scope rollbackScope, restored map[str
 // The error return carries a TRANSIENT failure (rollback-store outage,
 // apiserver blip on re-apply) so the caller backs off and retries rather than
 // reporting a terminal PreviousRevisionUnavailable for something that can heal.
-// A genuinely terminal rollback failure comes back as (reason, msg, nil).
+// A genuinely terminal rollback failure comes back as (reason, msg, nil); for
+// the re-apply that is a conflict policy that refuses to recreate a PVC/PV, or
+// an error isTerminalRollbackApplyError names.
 func (r *StageSetReconciler) attemptRollback(ctx context.Context, ss *stagesv1.StageSet, runtimes map[string]*stageRuntime, fetcher *artifact.Fetcher, recorder *stageinv.Recorder, scope rollbackScope) (reason, msg string, err error) {
 	snap := ss.Status.LastAppliedSnapshot
 	if len(snap) == 0 {
@@ -263,7 +267,15 @@ func (r *StageSetReconciler) attemptRollback(ctx context.Context, ss *stagesv1.S
 		if rtErr != nil {
 			return "", "", fmt.Errorf("rollback stage %q: connect to target cluster: %w", ref.Stage, rtErr)
 		}
-		if _, aerr := rt.applier.Apply(ctx, ss.Name, ss.Namespace, objects, apply.ConflictHandling{}); aerr != nil {
+		conflicts, cerr := apply.ResolveConflictHandling(objects, stage, apply.NewForceToken())
+		if cerr != nil {
+			return ReasonPreviousRevisionUnavailable,
+				fmt.Sprintf("cannot roll back stage %q: conflict policy: %v", ref.Stage, cerr), nil
+		}
+		if _, aerr := rt.applier.Apply(ctx, ss.Name, ss.Namespace, objects, conflicts); aerr != nil {
+			if !isTerminalRollbackApplyError(aerr) {
+				return "", "", fmt.Errorf("rollback stage %q: re-apply previous revision: %w", ref.Stage, aerr)
+			}
 			return ReasonPreviousRevisionUnavailable,
 				fmt.Sprintf("cannot roll back stage %q: re-applying the previous revision failed (%v)", ref.Stage, aerr), nil
 		}
@@ -327,6 +339,9 @@ func (r *StageSetReconciler) rollbackStageObjects(ctx context.Context, ss *stage
 		case found:
 			objects, derr := decodeObjects(data)
 			if derr == nil {
+				// A stored render can carry the markers of the apply it was
+				// captured from.
+				apply.StripConflictMarkers(objects)
 				return r.verifiedRollbackObjects(ctx, ss, ref.Stage, objects)
 			}
 			// Corrupt snapshot: the bytes are unusable. Event it and fall

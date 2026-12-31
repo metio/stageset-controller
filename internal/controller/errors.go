@@ -49,6 +49,15 @@ func isPermanentAPIError(err error) bool {
 		runtime.IsNotRegisteredError(err)
 }
 
+// isTerminalRollbackApplyError reports whether re-applying a previous revision
+// failed in a way retry cannot recover from. Beyond the permanent API errors
+// that includes IsInvalid: a rollback applies under the stage's conflict policy,
+// so an immutable-field conflict that still surfaces is one the policy says to
+// fail on, and the same objects get the same answer next time.
+func isTerminalRollbackApplyError(err error) bool {
+	return isPermanentAPIError(err) || apierrors.IsInvalid(err)
+}
+
 // rbacDenialMessage builds the user-facing message for a permanent API error.
 // The Forbidden path quotes the apiserver's verbatim error (which names the SA,
 // verb, and resource), prefixed with a pointer to the tenant-RBAC docs. The
