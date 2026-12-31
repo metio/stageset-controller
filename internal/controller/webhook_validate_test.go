@@ -402,7 +402,7 @@ func TestValidateMigrations_ActionOneof(t *testing.T) {
 			name: "duplicate action names rejected",
 			actions: []stagesv1.Action{
 				{Name: "dup", Delete: &stagesv1.DeleteAction{}},
-				{Name: "dup", Wait: &stagesv1.WaitAction{}},
+				{Name: "dup", Wait: aWait},
 			},
 			wantErr: true,
 		},

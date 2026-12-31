@@ -818,7 +818,10 @@ type PatchAction struct {
 	// +required
 	Target PatchTarget `json:"target"`
 
-	// Type of the patch: merge or json6902. Defaults to merge.
+	// Type of the patch: merge or json6902. Defaults to merge, which is a
+	// strategic-merge patch where the API server supports one, and a JSON merge
+	// patch (RFC 7386) for custom resources, where a list in the patch replaces
+	// the whole list.
 	// +kubebuilder:validation:Enum=merge;json6902
 	// +optional
 	Type string `json:"type,omitempty"`
@@ -886,14 +889,16 @@ type HTTPAction struct {
 	ExpectedStatus []int32 `json:"expectedStatus,omitempty"`
 }
 
-// WaitAction blocks for a duration or until a CEL expression over a
-// referenced object holds.
+// WaitAction blocks for a duration, until a CEL expression over a referenced
+// object holds, or for the duration and then until the expression holds. At
+// least one of duration and expr is set.
 type WaitAction struct {
-	// Duration of a fixed wait.
+	// Duration of a fixed wait. With expr also set, it elapses before the first
+	// evaluation.
 	// +optional
 	Duration *metav1.Duration `json:"duration,omitempty"`
 
-	// Target object for Expr.
+	// Target object for expr; required with expr.
 	// +optional
 	Target *meta.NamespacedObjectKindReference `json:"target,omitempty"`
 
@@ -901,7 +906,7 @@ type WaitAction struct {
 	// +optional
 	Expr string `json:"expr,omitempty"`
 
-	// Timeout for expression-based waits.
+	// Timeout bounds the polling of expr and excludes duration. Defaults to 5m.
 	// +optional
 	Timeout *metav1.Duration `json:"timeout,omitempty"`
 }

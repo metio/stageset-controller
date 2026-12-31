@@ -61,6 +61,10 @@ var (
 	// ErrImageUnverified reports an action whose rendered objects failed the
 	// image-verification gate. Terminal: the same render fails the same way.
 	ErrImageUnverified = errors.New("action image verification failed")
+	// ErrPatchDirective reports a merge patch that holds a strategic-merge
+	// directive while its target accepts only JSON merge patches. Terminal: the
+	// body and the target's kind are fixed.
+	ErrPatchDirective = errors.New("patch holds a strategic-merge directive the target does not support")
 )
 
 const maxResponseBytes = 1 << 16 // bound the action response body we drain
@@ -155,8 +159,9 @@ func (e *Executor) exec(ctx context.Context, ns string, a *stagesv1.Action) erro
 		// forbidden address is steady-state too — the DNS record, not transient
 		// load, is the cause. A deterministic 4xx (malformed/unauthorized
 		// request) is terminal as well: the same request returns the same status.
-		// A render the image gate refused is refused again.
-		if errors.Is(err, ErrActionUnsupported) || errors.Is(err, ErrForbiddenHost) || errors.Is(err, ErrForbiddenAddress) || errors.Is(err, ErrHTTPClientStatus) || errors.Is(err, ErrImageUnverified) {
+		// A render the image gate refused is refused again, and so is a directive
+		// the target's kind does not support.
+		if errors.Is(err, ErrActionUnsupported) || errors.Is(err, ErrForbiddenHost) || errors.Is(err, ErrForbiddenAddress) || errors.Is(err, ErrHTTPClientStatus) || errors.Is(err, ErrImageUnverified) || errors.Is(err, ErrPatchDirective) {
 			return err
 		}
 		if attempt == retries {
@@ -280,11 +285,7 @@ func (e *Executor) patch(ctx context.Context, ns string, p *stagesv1.PatchAction
 	if tns == "" {
 		tns = ns
 	}
-	patchType := apitypes.StrategicMergePatchType
-	if p.Type == "json6902" {
-		patchType = apitypes.JSONPatchType
-	}
-	raw := client.RawPatch(patchType, []byte(p.Patch))
+	send := e.patchSender(p)
 
 	if p.Target.Selector != nil {
 		sel, err := metav1.LabelSelectorAsSelector(p.Target.Selector)
@@ -301,7 +302,7 @@ func (e *Executor) patch(ctx context.Context, ns string, p *stagesv1.PatchAction
 		}
 		for i := range list.Items {
 			o := &list.Items[i]
-			if err := e.Client.Patch(ctx, o, raw); err != nil {
+			if err := send(ctx, o); err != nil {
 				return fmt.Errorf("patch %s %q: %w", p.Target.Kind, o.GetName(), err)
 			}
 		}
@@ -312,7 +313,7 @@ func (e *Executor) patch(ctx context.Context, ns string, p *stagesv1.PatchAction
 	obj.SetGroupVersionKind(gvk)
 	obj.SetNamespace(tns)
 	obj.SetName(p.Target.Name)
-	return e.Client.Patch(ctx, obj, raw)
+	return send(ctx, obj)
 }
 
 func (e *Executor) httpCall(ctx context.Context, ns string, h *stagesv1.HTTPAction) error {
@@ -392,22 +393,24 @@ func bodySnippet(b []byte) string {
 	return s
 }
 
+// wait sleeps for the duration, then polls the expression; either may be absent.
+// The wait's own timeout starts with the poll, so only the action's timeout
+// bounds the two together.
 func (e *Executor) wait(ctx context.Context, ns string, w *stagesv1.WaitAction) error {
+	if err := ValidateWait(w); err != nil {
+		return err
+	}
 	if w.Duration != nil {
 		select {
 		case <-time.After(w.Duration.Duration):
-			return nil
 		case <-ctx.Done():
 			return ctx.Err()
 		}
 	}
-	if w.Expr != "" {
-		if w.Target == nil {
-			return errors.New("wait with an expr requires a target")
-		}
-		return e.pollExpr(ctx, ns, w.Target, w.Expr, w.Timeout)
+	if w.Expr == "" {
+		return nil
 	}
-	return nil
+	return e.pollExpr(ctx, ns, w.Target, w.Expr, w.Timeout)
 }
 
 // pollExpr polls the target object until the CEL expression holds or the

@@ -362,15 +362,14 @@ func TestCleanupObjects(t *testing.T) {
 	}
 }
 
-// TestWait_NoOpWhenEmpty covers the wait arm where neither Duration nor Expr is
-// set: it returns nil immediately without touching the cluster.
-func TestWait_NoOpWhenEmpty(t *testing.T) {
+// A wait with neither duration nor expr has nothing to wait for and is refused.
+func TestWait_EmptyIsRefused(t *testing.T) {
 	t.Parallel()
 	e := &Executor{}
 	err := e.Run(context.Background(), "ns",
 		[]stagesv1.Action{{Name: "noop", Wait: &stagesv1.WaitAction{}}}, nil, nil)
-	if err != nil {
-		t.Fatalf("an empty wait must be a no-op success, got %v", err)
+	if err == nil {
+		t.Fatal("an empty wait must fail")
 	}
 }
 

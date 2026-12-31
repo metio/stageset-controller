@@ -7,14 +7,19 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Masterminds/semver/v3"
+	"github.com/fluxcd/pkg/apis/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	stagesv1 "github.com/metio/stageset-controller/api/v1"
 )
 
+var waitTarget = &meta.NamespacedObjectKindReference{APIVersion: "v1", Kind: "ConfigMap", Name: "gate"}
+
 func waitAction(name string) stagesv1.Action {
-	return stagesv1.Action{Name: name, Wait: &stagesv1.WaitAction{Expr: "true"}}
+	return stagesv1.Action{Name: name, Wait: &stagesv1.WaitAction{Target: waitTarget, Expr: "true"}}
 }
 
 func TestSelectDown(t *testing.T) {
@@ -250,7 +255,7 @@ func TestValidateLadder(t *testing.T) {
 			name: "duplicate action name",
 			ladder: []stagesv1.Migration{{Name: "a", To: "2.0.0", Actions: []stagesv1.Action{
 				{Name: "dup", Delete: &stagesv1.DeleteAction{}},
-				{Name: "dup", Wait: &stagesv1.WaitAction{}},
+				{Name: "dup", Wait: &stagesv1.WaitAction{Duration: &metav1.Duration{Duration: time.Second}}},
 			}}},
 			wantErr: true,
 		},

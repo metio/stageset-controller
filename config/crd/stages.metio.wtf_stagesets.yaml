@@ -648,8 +648,11 @@ spec:
                                 - kind
                                 type: object
                               type:
-                                description: 'Type of the patch: merge or json6902.
-                                  Defaults to merge.'
+                                description: |-
+                                  Type of the patch: merge or json6902. Defaults to merge, which is a
+                                  strategic-merge patch where the API server supports one, and a JSON merge
+                                  patch (RFC 7386) for custom resources, where a list in the patch replaces
+                                  the whole list.
                                 enum:
                                 - merge
                                 - json6902
@@ -691,14 +694,17 @@ spec:
                               expression holds.
                             properties:
                               duration:
-                                description: Duration of a fixed wait.
+                                description: |-
+                                  Duration of a fixed wait. With expr also set, it elapses before the first
+                                  evaluation.
                                 type: string
                               expr:
                                 description: Expr is a CEL expression over the target's
                                   state.
                                 type: string
                               target:
-                                description: Target object for Expr.
+                                description: Target object for expr; required with
+                                  expr.
                                 properties:
                                   apiVersion:
                                     description: API version of the referent, if not
@@ -720,7 +726,8 @@ spec:
                                 - name
                                 type: object
                               timeout:
-                                description: Timeout for expression-based waits.
+                                description: Timeout bounds the polling of expr and
+                                  excludes duration. Defaults to 5m.
                                 type: string
                             type: object
                         required:
@@ -1051,8 +1058,11 @@ spec:
                                 - kind
                                 type: object
                               type:
-                                description: 'Type of the patch: merge or json6902.
-                                  Defaults to merge.'
+                                description: |-
+                                  Type of the patch: merge or json6902. Defaults to merge, which is a
+                                  strategic-merge patch where the API server supports one, and a JSON merge
+                                  patch (RFC 7386) for custom resources, where a list in the patch replaces
+                                  the whole list.
                                 enum:
                                 - merge
                                 - json6902
@@ -1094,14 +1104,17 @@ spec:
                               expression holds.
                             properties:
                               duration:
-                                description: Duration of a fixed wait.
+                                description: |-
+                                  Duration of a fixed wait. With expr also set, it elapses before the first
+                                  evaluation.
                                 type: string
                               expr:
                                 description: Expr is a CEL expression over the target's
                                   state.
                                 type: string
                               target:
-                                description: Target object for Expr.
+                                description: Target object for expr; required with
+                                  expr.
                                 properties:
                                   apiVersion:
                                     description: API version of the referent, if not
@@ -1123,7 +1136,8 @@ spec:
                                 - name
                                 type: object
                               timeout:
-                                description: Timeout for expression-based waits.
+                                description: Timeout bounds the polling of expr and
+                                  excludes duration. Defaults to 5m.
                                 type: string
                             type: object
                         required:
@@ -1526,8 +1540,11 @@ spec:
                           - kind
                           type: object
                         type:
-                          description: 'Type of the patch: merge or json6902. Defaults
-                            to merge.'
+                          description: |-
+                            Type of the patch: merge or json6902. Defaults to merge, which is a
+                            strategic-merge patch where the API server supports one, and a JSON merge
+                            patch (RFC 7386) for custom resources, where a list in the patch replaces
+                            the whole list.
                           enum:
                           - merge
                           - json6902
@@ -1569,14 +1586,16 @@ spec:
                         holds.
                       properties:
                         duration:
-                          description: Duration of a fixed wait.
+                          description: |-
+                            Duration of a fixed wait. With expr also set, it elapses before the first
+                            evaluation.
                           type: string
                         expr:
                           description: Expr is a CEL expression over the target's
                             state.
                           type: string
                         target:
-                          description: Target object for Expr.
+                          description: Target object for expr; required with expr.
                           properties:
                             apiVersion:
                               description: API version of the referent, if not specified
@@ -1597,7 +1616,8 @@ spec:
                           - name
                           type: object
                         timeout:
-                          description: Timeout for expression-based waits.
+                          description: Timeout bounds the polling of expr and excludes
+                            duration. Defaults to 5m.
                           type: string
                       type: object
                   required:
@@ -1968,8 +1988,11 @@ spec:
                                     - kind
                                     type: object
                                   type:
-                                    description: 'Type of the patch: merge or json6902.
-                                      Defaults to merge.'
+                                    description: |-
+                                      Type of the patch: merge or json6902. Defaults to merge, which is a
+                                      strategic-merge patch where the API server supports one, and a JSON merge
+                                      patch (RFC 7386) for custom resources, where a list in the patch replaces
+                                      the whole list.
                                     enum:
                                     - merge
                                     - json6902
@@ -2012,14 +2035,17 @@ spec:
                                   CEL expression holds.
                                 properties:
                                   duration:
-                                    description: Duration of a fixed wait.
+                                    description: |-
+                                      Duration of a fixed wait. With expr also set, it elapses before the first
+                                      evaluation.
                                     type: string
                                   expr:
                                     description: Expr is a CEL expression over the
                                       target's state.
                                     type: string
                                   target:
-                                    description: Target object for Expr.
+                                    description: Target object for expr; required
+                                      with expr.
                                     properties:
                                       apiVersion:
                                         description: API version of the referent,
@@ -2041,7 +2067,8 @@ spec:
                                     - name
                                     type: object
                                   timeout:
-                                    description: Timeout for expression-based waits.
+                                    description: Timeout bounds the polling of expr
+                                      and excludes duration. Defaults to 5m.
                                     type: string
                                 type: object
                             required:
@@ -2369,8 +2396,11 @@ spec:
                                     - kind
                                     type: object
                                   type:
-                                    description: 'Type of the patch: merge or json6902.
-                                      Defaults to merge.'
+                                    description: |-
+                                      Type of the patch: merge or json6902. Defaults to merge, which is a
+                                      strategic-merge patch where the API server supports one, and a JSON merge
+                                      patch (RFC 7386) for custom resources, where a list in the patch replaces
+                                      the whole list.
                                     enum:
                                     - merge
                                     - json6902
@@ -2413,14 +2443,17 @@ spec:
                                   CEL expression holds.
                                 properties:
                                   duration:
-                                    description: Duration of a fixed wait.
+                                    description: |-
+                                      Duration of a fixed wait. With expr also set, it elapses before the first
+                                      evaluation.
                                     type: string
                                   expr:
                                     description: Expr is a CEL expression over the
                                       target's state.
                                     type: string
                                   target:
-                                    description: Target object for Expr.
+                                    description: Target object for expr; required
+                                      with expr.
                                     properties:
                                       apiVersion:
                                         description: API version of the referent,
@@ -2442,7 +2475,8 @@ spec:
                                     - name
                                     type: object
                                   timeout:
-                                    description: Timeout for expression-based waits.
+                                    description: Timeout bounds the polling of expr
+                                      and excludes duration. Defaults to 5m.
                                     type: string
                                 type: object
                             required:
@@ -2770,8 +2804,11 @@ spec:
                                     - kind
                                     type: object
                                   type:
-                                    description: 'Type of the patch: merge or json6902.
-                                      Defaults to merge.'
+                                    description: |-
+                                      Type of the patch: merge or json6902. Defaults to merge, which is a
+                                      strategic-merge patch where the API server supports one, and a JSON merge
+                                      patch (RFC 7386) for custom resources, where a list in the patch replaces
+                                      the whole list.
                                     enum:
                                     - merge
                                     - json6902
@@ -2814,14 +2851,17 @@ spec:
                                   CEL expression holds.
                                 properties:
                                   duration:
-                                    description: Duration of a fixed wait.
+                                    description: |-
+                                      Duration of a fixed wait. With expr also set, it elapses before the first
+                                      evaluation.
                                     type: string
                                   expr:
                                     description: Expr is a CEL expression over the
                                       target's state.
                                     type: string
                                   target:
-                                    description: Target object for Expr.
+                                    description: Target object for expr; required
+                                      with expr.
                                     properties:
                                       apiVersion:
                                         description: API version of the referent,
@@ -2843,7 +2883,8 @@ spec:
                                     - name
                                     type: object
                                   timeout:
-                                    description: Timeout for expression-based waits.
+                                    description: Timeout bounds the polling of expr
+                                      and excludes duration. Defaults to 5m.
                                     type: string
                                 type: object
                             required:

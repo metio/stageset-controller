@@ -331,13 +331,16 @@ func describeAction(a *stagesv1.Action) (kind, detail string) {
 		}
 		return "http", method + " " + a.HTTP.URL
 	case a.Wait != nil:
-		if a.Wait.Expr != "" {
-			return "wait", "expr"
-		}
-		if a.Wait.Duration != nil {
+		switch {
+		case a.Wait.Duration != nil && a.Wait.Expr != "":
+			return "wait", a.Wait.Duration.Duration.String() + ", then expr"
+		case a.Wait.Duration != nil:
 			return "wait", a.Wait.Duration.Duration.String()
+		case a.Wait.Expr != "":
+			return "wait", "expr"
+		default:
+			return "wait", ""
 		}
-		return "wait", ""
 	case a.Job != nil:
 		return "job", a.Job.SourceRef.Name
 	case a.Delete != nil:

@@ -57,10 +57,10 @@ func TestValidateStages(t *testing.T) {
 		wantErr bool
 	}{
 		{"exactly one (patch)", stagesv1.Action{Name: "a", Patch: &stagesv1.PatchAction{}}, false},
-		{"exactly one (wait)", stagesv1.Action{Name: "a", Wait: &stagesv1.WaitAction{}}, false},
+		{"exactly one (wait)", stagesv1.Action{Name: "a", Wait: aWait}, false},
 		{"none set", stagesv1.Action{Name: "a"}, true},
-		{"two set", stagesv1.Action{Name: "a", Patch: &stagesv1.PatchAction{}, Wait: &stagesv1.WaitAction{}}, true},
-		{"all set", stagesv1.Action{Name: "a", Patch: &stagesv1.PatchAction{}, HTTP: &stagesv1.HTTPAction{}, Wait: &stagesv1.WaitAction{}, Job: &stagesv1.JobAction{}}, true},
+		{"two set", stagesv1.Action{Name: "a", Patch: &stagesv1.PatchAction{}, Wait: aWait}, true},
+		{"all set", stagesv1.Action{Name: "a", Patch: &stagesv1.PatchAction{}, HTTP: &stagesv1.HTTPAction{}, Wait: aWait, Job: &stagesv1.JobAction{}}, true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -119,14 +119,14 @@ func TestValidateStages_OnRollback(t *testing.T) {
 		{"valid single action", withOnRollback(stagesv1.Action{Name: "disable-maintenance", Job: &stagesv1.JobAction{}}), false},
 		{"no verb set rejected", withOnRollback(stagesv1.Action{Name: "bad"}), true},
 		{"two verbs rejected", withOnRollback(stagesv1.Action{Name: "bad", Job: &stagesv1.JobAction{}, HTTP: &stagesv1.HTTPAction{}}), true},
-		{"empty name rejected", withOnRollback(stagesv1.Action{Name: "", Wait: &stagesv1.WaitAction{}}), true},
+		{"empty name rejected", withOnRollback(stagesv1.Action{Name: "", Wait: aWait}), true},
 		{"duplicate name rejected", withOnRollback(
-			stagesv1.Action{Name: "dup", Wait: &stagesv1.WaitAction{}},
-			stagesv1.Action{Name: "dup", Wait: &stagesv1.WaitAction{}},
+			stagesv1.Action{Name: "dup", Wait: aWait},
+			stagesv1.Action{Name: "dup", Wait: aWait},
 		), true},
 		{"shares a name with a stage action (own namespace)", func() *stagesv1.StageSet {
-			ss := stageSetWith(&stagesv1.StageActions{Pre: []stagesv1.Action{{Name: "same", Wait: &stagesv1.WaitAction{}}}})
-			ss.Spec.OnRollback = []stagesv1.Action{{Name: "same", Wait: &stagesv1.WaitAction{}}}
+			ss := stageSetWith(&stagesv1.StageActions{Pre: []stagesv1.Action{{Name: "same", Wait: aWait}}})
+			ss.Spec.OnRollback = []stagesv1.Action{{Name: "same", Wait: aWait}}
 			return ss
 		}(), false},
 	}
@@ -172,15 +172,15 @@ func TestValidateStages_ActionNameUniqueness(t *testing.T) {
 		{
 			name: "distinct names across phases accepted",
 			actions: &stagesv1.StageActions{
-				Pre:       []stagesv1.Action{{Name: "a", Wait: &stagesv1.WaitAction{}}},
-				Post:      []stagesv1.Action{{Name: "b", Wait: &stagesv1.WaitAction{}}},
-				OnFailure: []stagesv1.Action{{Name: "c", Wait: &stagesv1.WaitAction{}}},
+				Pre:       []stagesv1.Action{{Name: "a", Wait: aWait}},
+				Post:      []stagesv1.Action{{Name: "b", Wait: aWait}},
+				OnFailure: []stagesv1.Action{{Name: "c", Wait: aWait}},
 			},
 		},
 		{
 			name: "empty name rejected",
 			actions: &stagesv1.StageActions{
-				Pre: []stagesv1.Action{{Name: "", Wait: &stagesv1.WaitAction{}}},
+				Pre: []stagesv1.Action{{Name: "", Wait: aWait}},
 			},
 			wantErr: true,
 		},
@@ -188,8 +188,8 @@ func TestValidateStages_ActionNameUniqueness(t *testing.T) {
 			name: "duplicate within a phase rejected",
 			actions: &stagesv1.StageActions{
 				Pre: []stagesv1.Action{
-					{Name: "dup", Wait: &stagesv1.WaitAction{}},
-					{Name: "dup", Wait: &stagesv1.WaitAction{}},
+					{Name: "dup", Wait: aWait},
+					{Name: "dup", Wait: aWait},
 				},
 			},
 			wantErr: true,
@@ -197,8 +197,8 @@ func TestValidateStages_ActionNameUniqueness(t *testing.T) {
 		{
 			name: "duplicate across phases rejected",
 			actions: &stagesv1.StageActions{
-				Pre:  []stagesv1.Action{{Name: "shared", Wait: &stagesv1.WaitAction{}}},
-				Post: []stagesv1.Action{{Name: "shared", Wait: &stagesv1.WaitAction{}}},
+				Pre:  []stagesv1.Action{{Name: "shared", Wait: aWait}},
+				Post: []stagesv1.Action{{Name: "shared", Wait: aWait}},
 			},
 			wantErr: true,
 		},

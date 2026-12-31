@@ -88,7 +88,7 @@ func TestWebhook_RejectsInvalidAction(t *testing.T) {
 					Name:      "s",
 					SourceRef: stagesv1.SourceReference{Name: "x"},
 					// A schema-valid action with exactly one type set.
-					Actions: &stagesv1.StageActions{Pre: []stagesv1.Action{{Name: "ok", Wait: &stagesv1.WaitAction{}}}},
+					Actions: &stagesv1.StageActions{Pre: []stagesv1.Action{{Name: "ok", Wait: aWait}}},
 				}},
 			},
 		}
