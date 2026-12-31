@@ -29,8 +29,9 @@ type Verifier interface {
 	Verify(ctx context.Context, ref string, authorities []stagesv1.VerificationAuthority, require []stagesv1.AttestationRequirement) (digest string, err error)
 }
 
-// SkipAnnotation is the break-glass annotation on a StageSet: its value, a reason,
-// bypasses the image-verification gate. Every caller records the bypass where an
+// SkipAnnotation is the break-glass annotation on a StageSet. Its value, a reason,
+// bypasses the image-verification gate for the artifacts pinned in the run that
+// first honors it; BypassPending and BypassCovers decide what it covers. Every caller records the bypass where an
 // operator sees it, so a deliberate override is never silent.
 const SkipAnnotation = "stages.metio.wtf/skip-image-verification"
 

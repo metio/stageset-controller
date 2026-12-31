@@ -422,6 +422,7 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	subDigests := make([]string, len(ss.Spec.Stages))
 	pinned := make(map[string]string, len(ss.Spec.Stages))
 	pinnedStages := make(map[string]string, len(ss.Spec.Stages))
+	pinnedDigests := make(map[string]string, len(ss.Spec.Stages))
 	for i := range ss.Spec.Stages {
 		// Dynamically watch a producer kind the first time it's referenced so its
 		// failures surface here immediately, not at the next retryInterval.
@@ -435,6 +436,7 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		resolved[i] = ra
 		pinned[ra.Key()] = ra.Revision
 		pinnedStages[ss.Spec.Stages[i].Name] = ra.Revision
+		pinnedDigests[ss.Spec.Stages[i].Name] = ra.Digest
 	}
 	ss.Status.LastAttemptedRevisions = pinned
 	// The stage gate compares each stage's appliedRevision with its pinned
@@ -704,6 +706,16 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	// still becoming ready, and what the wait was still waiting on.
 	var progressHoldMsg string
 	stageBudgetFreeze := map[string]*stagesv1.BudgetFreeze{}
+	// Nothing returns between here and the stage loop, so a break-glass value is
+	// only used up by a run that sets out to apply.
+	if err := r.recordImageBypass(ctx, &ss, resolved); err != nil {
+		return ctrl.Result{}, err
+	}
+	// rollbackScopeOf captures what this pass tracks at the moment a rollback starts;
+	// the stage loop fills both the write-ahead refs and the reconstructed stages.
+	rollbackScopeOf := func() rollbackScope {
+		return rollbackScope{previous: previousMap, writtenAhead: writtenAhead, deferPrune: len(reconstructedStages) > 0, pinnedDigests: pinnedDigests}
+	}
 	// The stage loop runs in a closure so a stage failure can be intercepted
 	// for rollbackOnFailure before it is finalized; failStage's returns become
 	// the closure's result.
@@ -819,6 +831,10 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			if rerr != nil {
 				return r.failStage(ctx, patchHelper, &ss, stage.Name, "connect to target cluster", rerr, stageStatuses, led)
 			}
+			// One decision for the stage and its actions: whether the break-glass
+			// annotation covers the artifact this run pinned for the stage.
+			bypassed := imageverify.BypassCovers(&ss, stage.Name, ra.Digest)
+			executor := rt.executorFor(&actionImageGate{r: r, ss: &ss, bypassed: bypassed})
 
 			// Gate scope: Lifetime actions on the StageLedger, honoring
 			// completionAnchor witnesses read under this stage's effective SA. An
@@ -863,7 +879,7 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			// Migrations anchored to this stage run before its pre-actions, so
 			// version-conditional work (data conversions, immutable-object
 			// recreation) happens before the stage applies its content.
-			if merr := r.runStageMigrations(ctx, &ss, stage.Name, migPlan, rt.executor); merr != nil {
+			if merr := r.runStageMigrations(ctx, &ss, stage.Name, migPlan, executor); merr != nil {
 				ss.Status.MigrationFailureCount++
 				op := opMigration
 				if ss.Status.MigrationFailureCount >= maxMigrationFailures {
@@ -877,7 +893,7 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			// PRE actions: before BUILD; a failure aborts the stage untouched
 			// (nothing has been applied), so no onFailure runs.
 			if stage.Actions != nil {
-				if err := rt.executor.Run(ctx, ss.Namespace, stage.Actions.Pre, led.doneSet(), record); err != nil {
+				if err := executor.Run(ctx, ss.Namespace, stage.Actions.Pre, led.doneSet(), record); err != nil {
 					return r.failStage(ctx, patchHelper, &ss, stage.Name, r.actionFailureOp(&ss, stage, gate, "pre-action"), err, stageStatuses, led)
 				}
 			}
@@ -931,7 +947,7 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			// Image-verification gate: verify (and digest-pin) every image these
 			// objects reference before applying, so a stage never applies an
 			// unverified image.
-			if verr := r.verifyStageImages(ctx, &ss, stage.Name, objects); verr != nil {
+			if verr := r.verifyStageImages(ctx, &ss, stage.Name, bypassed, objects); verr != nil {
 				return r.failStage(ctx, patchHelper, &ss, stage.Name, opImageVerification, verr, stageStatuses, led)
 			}
 			if r.RollbackStore != nil && ss.Spec.RollbackOnFailure {
@@ -953,7 +969,7 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 				applySpan.RecordError(err)
 				applySpan.SetStatus(codes.Error, "apply failed")
 				applySpan.End()
-				r.runOnFailure(ctx, &ss, stage, rt.executor, led.doneSet(), record)
+				r.runOnFailure(ctx, &ss, stage, executor, led.doneSet(), record)
 				return r.failStage(ctx, patchHelper, &ss, stage.Name, "apply", err, stageStatuses, led)
 			}
 			applySpan.End()
@@ -990,7 +1006,7 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			}
 			writtenAhead[stage.Name] = writeRefs
 			if werr := recorder.Write(ctx, &ss, stage.Name, i, writeRefs); werr != nil {
-				r.runOnFailure(ctx, &ss, stage, rt.executor, led.doneSet(), record)
+				r.runOnFailure(ctx, &ss, stage, executor, led.doneSet(), record)
 				return r.failStage(ctx, patchHelper, &ss, stage.Name, "record inventory", werr, stageStatuses, led)
 			}
 
@@ -1029,15 +1045,15 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 				// failure, so a workload that is merely slow converges on its own.
 				return holdForProgress(v.cause)
 			case v.cause != nil:
-				r.runOnFailure(ctx, &ss, stage, rt.executor, led.doneSet(), record)
+				r.runOnFailure(ctx, &ss, stage, executor, led.doneSet(), record)
 				return r.failStage(ctx, patchHelper, &ss, stage.Name, "verify", v.cause, stageStatuses, led)
 			}
 
 			// POST actions: the stage (and any downstream gate) is Ready only once
 			// these succeed.
 			if stage.Actions != nil {
-				if err := rt.executor.Run(ctx, ss.Namespace, stage.Actions.Post, led.doneSet(), record); err != nil {
-					r.runOnFailure(ctx, &ss, stage, rt.executor, led.doneSet(), record)
+				if err := executor.Run(ctx, ss.Namespace, stage.Actions.Post, led.doneSet(), record); err != nil {
+					r.runOnFailure(ctx, &ss, stage, executor, led.doneSet(), record)
 					return r.failStage(ctx, patchHelper, &ss, stage.Name, r.actionFailureOp(&ss, stage, gate, "post-action"), err, stageStatuses, led)
 				}
 			}
@@ -1147,7 +1163,8 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 				} else if promoState != nil && promoState.EventCheck != "" {
 					cause = fmt.Sprintf("event check %q", promoState.EventCheck)
 				}
-				reverted, ok, why, rerr := r.rollbackStageToSnapshot(ctx, &ss, stage, i, rt.applier, fetcher, recorder, rollbackScope{previous: previousMap, writtenAhead: writtenAhead, deferPrune: len(reconstructedStages) > 0})
+				scope := rollbackScopeOf()
+				reverted, ok, why, rerr := r.rollbackStageToSnapshot(ctx, &ss, stage, i, rt.applier, fetcher, recorder, scope)
 				if rerr != nil {
 					// Transient revert failure: back off. Not a stage failure — the
 					// sentinel keeps the handler from also running attemptRollback.
@@ -1163,7 +1180,7 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 					r.event(&ss, corev1.EventTypeWarning, ReasonPromotionBlocked,
 						fmt.Sprintf("stage %q %s failed; rolled back to revision %s", stage.Name, cause, reverted))
 					// The stage's manifests are restored; run post-rollback cleanup.
-					r.runOnRollback(ctx, &ss, fetcher, runtimes)
+					r.runOnRollback(ctx, &ss, scope.bypassedStage(&ss, stage.Name), fetcher, runtimes)
 				} else {
 					r.event(&ss, corev1.EventTypeWarning, ReasonPromotionBlocked,
 						fmt.Sprintf("stage %q %s failed and onFailure=Rollback, but the stage could not be reverted: %s; holding", stage.Name, cause, why))
@@ -1296,7 +1313,8 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		// errHoldForProgress handler above returns before it.
 		if ss.Spec.RollbackOnFailure {
 			rbCtx, rbSpan := observability.Tracer().Start(ctx, "stageset.rollback")
-			rbReason, rbMsg, rbErr := r.attemptRollback(rbCtx, &ss, runtimes, fetcher, recorder, rollbackScope{previous: previousMap, writtenAhead: writtenAhead, deferPrune: len(reconstructedStages) > 0})
+			scope := rollbackScopeOf()
+			rbReason, rbMsg, rbErr := r.attemptRollback(rbCtx, &ss, runtimes, fetcher, recorder, scope)
 			if rbErr != nil {
 				// Transient rollback failure (store outage, apiserver blip).
 				// The stage failure status is already written; back off and
@@ -1323,7 +1341,7 @@ func (r *StageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			// restored; an empty snapshot means nothing rolled back, so there is
 			// nothing to clean up.
 			if len(ss.Status.LastAppliedSnapshot) > 0 {
-				r.runOnRollback(rbCtx, &ss, fetcher, runtimes)
+				r.runOnRollback(rbCtx, &ss, scope.bypassedAll(&ss), fetcher, runtimes)
 			}
 		}
 		// A terminal stage failure (RBAC denial, digest mismatch, oversized
@@ -1845,8 +1863,9 @@ func (r *StageSetReconciler) runOnFailure(ctx context.Context, ss *stagesv1.Stag
 // spec.serviceAccountName and passes a nil done-set and nil record so the
 // per-revision action ledger never suppresses it — the actions fire on every
 // rollback (e.g. lifting a maintenance mode a failed upgrade left enabled). A
-// failure only emits a Warning event, never blocking the rollback report.
-func (r *StageSetReconciler) runOnRollback(ctx context.Context, ss *stagesv1.StageSet, fetcher *artifact.Fetcher, runtimes map[string]*stageRuntime) {
+// failure only emits a Warning event, never blocking the rollback report. bypassed is
+// the image-verification decision of the restore that triggered the actions.
+func (r *StageSetReconciler) runOnRollback(ctx context.Context, ss *stagesv1.StageSet, bypassed bool, fetcher *artifact.Fetcher, runtimes map[string]*stageRuntime) {
 	if len(ss.Spec.OnRollback) == 0 {
 		return
 	}
@@ -1855,7 +1874,7 @@ func (r *StageSetReconciler) runOnRollback(ctx context.Context, ss *stagesv1.Sta
 		r.event(ss, corev1.EventTypeWarning, "OnRollbackAction", fmt.Sprintf("onRollback: connect to target cluster: %v", err))
 		return
 	}
-	if err := rt.executor.Run(ctx, ss.Namespace, ss.Spec.OnRollback, nil, nil); err != nil {
+	if err := rt.executorFor(&actionImageGate{r: r, ss: ss, bypassed: bypassed}).Run(ctx, ss.Namespace, ss.Spec.OnRollback, nil, nil); err != nil {
 		r.event(ss, corev1.EventTypeWarning, "OnRollbackAction", fmt.Sprintf("onRollback: %v", err))
 	}
 }

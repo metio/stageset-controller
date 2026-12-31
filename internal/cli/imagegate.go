@@ -50,14 +50,16 @@ func (o *options) newImageGate(c client.Reader, g imageGateOptions) *imageGate {
 // gateStage verifies and pins one stage's rendered objects in place, as the
 // controller does before it applies them. The policies are read with the caller's
 // own credentials, as the controller reads them as itself; a failed list is an
-// error and never reads as "no policies".
-func (g *imageGate) gateStage(ctx context.Context, ss *stagesv1.StageSet, stage string, objects []*unstructured.Unstructured) error {
+// error and never reads as "no policies". The break-glass annotation bypasses the
+// gate where the controller would honor it: for a value it has not recorded, or for
+// the artifact digest the recorded value covers. digest is empty for a local render.
+func (g *imageGate) gateStage(ctx context.Context, ss *stagesv1.StageSet, stage, digest string, objects []*unstructured.Unstructured) error {
 	if len(imageverify.ExtractImages(objects)) == 0 {
 		return nil
 	}
-	if reason := ss.Annotations[imageverify.SkipAnnotation]; reason != "" {
+	if imageverify.BypassPending(ss) || imageverify.BypassCovers(ss, stage, digest) {
 		fmt.Fprintf(g.o.streams.ErrOut, "warning: image verification skipped for stage %q by break-glass annotation %s: %s\n",
-			stage, imageverify.SkipAnnotation, reason)
+			stage, imageverify.SkipAnnotation, ss.Annotations[imageverify.SkipAnnotation])
 		return nil
 	}
 	if !g.listed {
@@ -75,7 +77,7 @@ func (g *imageGate) gateStage(ctx context.Context, ss *stagesv1.StageSet, stage 
 		)
 	}
 	if err := imageverify.VerifyAndPin(ctx, g.verifier, g.policies, g.opts.require, objects); err != nil {
-		return fmt.Errorf("stage %q: image verification: %w", stage, err)
+		return fmt.Errorf("stage %q: image verification: %w", stage, imageverify.ExplainSpentBypass(ss, err))
 	}
 	return nil
 }

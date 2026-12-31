@@ -48,7 +48,11 @@ the machine running `stagesetctl`: it reaches the image registry with your
 registry credentials and, for keyless authorities without
 `--image-verification-trusted-root`, the public Sigstore TUF root. The break-glass
 annotation `stages.metio.wtf/skip-image-verification` on the StageSet skips the
-check and prints a warning.
+check and prints a warning when the controller would: for a value the controller
+has not recorded yet, and for a stage whose artifact is one the
+[recorded value covers](/security/image-verification/#break-glass). A
+`--source-dir` render has no artifact, so only an unrecorded value covers it. The
+command records nothing, so it does not use a value up.
 
 ## Example
 

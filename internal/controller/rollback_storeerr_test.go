@@ -79,7 +79,7 @@ func TestRollbackStageObjects_TransientStoreError_BacksOff(t *testing.T) {
 	// A fetcher that would be reached only if the store path wrongly fell through.
 	fetcher := &artifact.Fetcher{HTTPClient: http.DefaultClient, URLValidator: artifact.PermissiveHTTPURL, IPValidator: artifact.PermissiveIP}
 
-	objs, reason, msg, err := r.rollbackStageObjects(context.Background(), ss, &ss.Spec.Stages[0], ref, fetcher, nil)
+	objs, reason, msg, err := r.rollbackStageObjects(context.Background(), ss, &ss.Spec.Stages[0], ref, false, fetcher, nil)
 	if err == nil {
 		t.Fatalf("transient store error must surface as an error to back off; got objs=%v reason=%q msg=%q", objs, reason, msg)
 	}
@@ -108,7 +108,7 @@ func TestRollbackStageObjects_CorruptSnapshot_EventsAndFallsThrough(t *testing.T
 	// corrupt snapshot did NOT short-circuit to success.
 	fetcher := &artifact.Fetcher{HTTPClient: http.DefaultClient, URLValidator: artifact.PermissiveHTTPURL, IPValidator: artifact.PermissiveIP}
 
-	_, reason, msg, err := r.rollbackStageObjects(context.Background(), ss, &ss.Spec.Stages[0], ref, fetcher, nil)
+	_, reason, msg, err := r.rollbackStageObjects(context.Background(), ss, &ss.Spec.Stages[0], ref, false, fetcher, nil)
 	if err != nil {
 		t.Fatalf("corrupt snapshot is non-transient; it must not surface as a backoff error: %v", err)
 	}

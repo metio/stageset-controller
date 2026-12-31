@@ -9,6 +9,26 @@ release that needs action gets a section below, headed by its calendar version; 
 release with no section needs no migration — a plain upgrade (bump the chart's
 `appVersion` or pull the new image tag) suffices.
 
+## After 2026.12.31031852
+
+A value of the break-glass annotation `stages.metio.wtf/skip-image-verification` now
+covers the artifacts pinned in the run that first honors it. It used to switch image
+verification off for as long as the annotation was present. A StageSet that carries the
+annotation permanently stays covered for the artifacts of its first run after the
+upgrade, and its next artifact is verified. List the StageSets that carry it:
+
+```shell
+kubectl get stagesets --all-namespaces \
+  -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,SKIP:.metadata.annotations.stages\.metio\.wtf/skip-image-verification'
+```
+
+Remove the annotation where the images verify. Exempt an image that can never carry a
+signature with a policy's `skip` list instead. See
+[Break glass](/security/image-verification/#break-glass).
+
+Upgrade the CRDs together with the controller. An older CRD drops the new
+`status.imageVerificationBypass` field, and the value is then never used up.
+
 ## After 2026.12.28102624
 
 A `stages.metio.wtf/rollback-to` annotation now holds a StageSet at the version it
