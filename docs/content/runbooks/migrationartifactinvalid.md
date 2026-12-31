@@ -27,6 +27,10 @@ Common causes:
 - A migration with an empty `name` or `to`, an action that sets zero or more than
   one verb, an action with an empty or duplicate name, or two migrations sharing
   a name (names are the idempotency-ledger key and must be unique).
+- A `wait` action that sets neither `duration` nor `expr`, sets an `expr` without a
+  `target`, or whose `expr` does not compile.
+- More than 64 KiB of `wait.expr` text across the `actions` and `down` of all
+  migrations in the ladder.
 
 This validates the same invariants the admission webhook enforces for inline
 `spec.migrations`; for a sourced ladder they can only be checked at fetch time,
@@ -46,6 +50,11 @@ not at `kubectl apply`.
       - name: create-table
         apply: { ... }
   ```
+
+- Give each `wait` a `duration`, an `expr` with a `target`, or both; shorten the
+  expressions of a ladder that exceeds the limit. Editing a migration whose
+  version transition is in flight runs its completed actions again, because the
+  record of completed actions is keyed by a hash of the whole migration.
 
 - Check `spec.migrationsSourceRef.path` points at the file or directory that
   actually holds the ladder.

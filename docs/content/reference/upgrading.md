@@ -9,6 +9,35 @@ release that needs action gets a section below, headed by its calendar version; 
 release with no section needs no migration — a plain upgrade (bump the chart's
 `appVersion` or pull the new image tag) suffices.
 
+## After 2026.12.31031852
+
+A [`wait` action](/defining-a-release/actions/#wait) that sets both `duration` and
+`expr` now waits for the duration and then until the expression holds. It used to
+succeed after the duration without looking at the expression, so such a wait can
+now hold its stage, or fail it once `wait.timeout` (default 5m) has passed. Check
+that each of these expressions can become true.
+
+A wait is now refused when it sets neither `duration` nor `expr`, when it sets an
+`expr` without a `target`, or when its `expr` does not compile:
+
+- A stored StageSet with such a wait in its stage actions, `spec.onRollback` or
+  `spec.migrations` stops with [`InvalidSpec`](/runbooks/invalidspec/) at its next
+  reconcile until its spec is fixed. It can still be suspended, annotated and
+  deleted.
+- A ladder sourced through `spec.migrationsSourceRef` fails with
+  [`MigrationArtifactInvalid`](/runbooks/migrationartifactinvalid/). The failure
+  appears when a version transition is planned, and the fix belongs in the
+  artifact.
+
+A migration ladder may hold at most 64 KiB of `wait.expr` text, counted over the
+`actions` and `down` of all its migrations. A larger ladder is refused the same way.
+
+Fix the waits of migrations before the upgrade, and only while no version
+transition is in flight. The record of completed migration actions is keyed by a
+hash of the whole migration, so editing a migration in the middle of its
+transition runs the actions it already completed again. The new
+release's `stagesetctl lint-migrations` reports the first refused wait of a ladder.
+
 ## After 2026.12.28102624
 
 A `stages.metio.wtf/rollback-to` annotation now holds a StageSet at the version it

@@ -436,7 +436,7 @@ The six operation types — one per Action:
 - name: enable-traffic
   patch:
     target: { apiVersion: v1, kind: Service, name: web }
-    type: merge                # merge (default) | json6902
+    type: merge                # merge (default) | json6902; on a custom resource, merge replaces lists as a whole
     patch: '{ "spec": { "selector": { "release": "green" } } }'
 
 # http — call an endpoint (hosts gated by --allowed-action-hosts)
@@ -445,7 +445,8 @@ The six operation types — one per Action:
     url: https://gate.internal/approve
     bodyFrom: { name: approve-secret, key: body }
 
-# wait — block for a duration or until a CEL expr holds
+# wait — block for a duration, until a CEL expr holds, or for both in that order;
+#        expr requires target, and timeout (default 5m) bounds only the polling
 - name: settle
   wait:
     duration: 30s
