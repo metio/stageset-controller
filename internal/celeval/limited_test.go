@@ -72,9 +72,8 @@ func TestCompileLimited_LengthErrorOmitsExpression(t *testing.T) {
 func TestCompileLimited_ErrorIsCapped(t *testing.T) {
 	t.Parallel()
 	for name, expr := range map[string]string{
-		"many issues":           joined("a", MaxLimitedExprBytes),
-		"multi-byte characters": joined("a=='ü'", MaxLimitedExprBytes),
-		"large type":            "[1]" + strings.Repeat(".map(a,{a:a})", 5) + strings.Repeat(" ", 300),
+		"many issues": joined("a", MaxLimitedExprBytes),
+		"large type":  "[1]" + strings.Repeat(".map(a,{a:a})", 5) + strings.Repeat(" ", 300),
 	} {
 		_, err := CompileLimited(expr)
 		if err == nil {
@@ -87,6 +86,26 @@ func TestCompileLimited_ErrorIsCapped(t *testing.T) {
 		}
 		if !strings.HasPrefix(msg, "compile CEL") && !strings.HasPrefix(msg, "CEL ") {
 			t.Errorf("%s: the cut must keep the start of the message: %.80s", name, msg)
+		}
+	}
+}
+
+// The message quotes the expression twice, so each space moves the cut by two
+// bytes, and three shifts reach every offset within a three-byte character.
+func TestCompileLimited_ErrorCutKeepsValidUTF8(t *testing.T) {
+	t.Parallel()
+	expr := "a=='" + strings.Repeat("€", 166) + "'"
+	for shift := range 3 {
+		_, err := CompileLimited(strings.Repeat(" ", shift) + expr)
+		if err == nil {
+			t.Fatalf("shift %d: must be refused", shift)
+		}
+		msg := err.Error()
+		if !strings.HasSuffix(msg, "(truncated)") {
+			t.Fatalf("shift %d: the message must be long enough to be cut: %s", shift, msg)
+		}
+		if len(msg) > maxLimitedErrorBytes || !utf8.ValidString(msg) {
+			t.Errorf("shift %d: %d bytes, valid UTF-8 %t", shift, len(msg), utf8.ValidString(msg))
 		}
 	}
 }
