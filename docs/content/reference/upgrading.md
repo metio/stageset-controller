@@ -17,20 +17,27 @@ succeed after the duration without looking at the expression, so such a wait can
 now hold its stage, or fail it once `wait.timeout` (default 5m) has passed. Check
 that each of these expressions can become true.
 
-A wait is now refused when it sets neither `duration` nor `expr`, when it sets an
-`expr` without a `target`, or when its `expr` does not compile:
+A wait is now refused when:
 
-- A stored StageSet with such a wait in its stage actions, `spec.onRollback` or
-  `spec.migrations` stops with [`InvalidSpec`](/runbooks/invalidspec/) at its next
-  reconcile until its spec is fixed. It can still be suspended, annotated and
+- it sets neither `duration` nor `expr`, or an `expr` without a `target`;
+- its `expr` does not compile, or has a known type other than boolean, as in
+  `size(spec.items)`;
+- its `expr` is longer than 512 bytes, or nests deeper than 16 levels as the CEL
+  parser counts them.
+
+These rules hold for every wait: in stage actions, in `spec.onRollback` and in
+migrations. A migration ladder may also hold at most 16 KiB of `wait.expr` text,
+counted over the `actions` and `down` of all its migrations. What happens to a
+refused wait or ladder depends on where it is stored:
+
+- A stored StageSet that holds it in its spec, an inline `spec.migrations` included,
+  stops with [`InvalidSpec`](/runbooks/invalidspec/) at its next reconcile until
+  its spec is fixed. It can still be suspended, annotated and
   deleted.
 - A ladder sourced through `spec.migrationsSourceRef` fails with
   [`MigrationArtifactInvalid`](/runbooks/migrationartifactinvalid/). The failure
   appears when a version transition is planned, and the fix belongs in the
   artifact.
-
-A migration ladder may hold at most 64 KiB of `wait.expr` text, counted over the
-`actions` and `down` of all its migrations. A larger ladder is refused the same way.
 
 Fix the waits of migrations before the upgrade, and only while no version
 transition is in flight. The record of completed migration actions is keyed by a

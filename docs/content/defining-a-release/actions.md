@@ -121,9 +121,17 @@ the expression until it holds. `wait.timeout` starts with the polling, so a long
 `duration` does not use it up; the action's own `timeout` bounds the two together.
 Each of the action's `retries` starts over and sleeps for the duration again.
 
-A wait is rejected at admission when it sets neither `duration` nor `expr`, when it
-sets an `expr` without a `target`, or when the `expr` does not compile to a boolean
-CEL expression.
+A wait is rejected at admission when:
+
+- it sets neither `duration` nor `expr`;
+- it sets an `expr` without a `target`;
+- the `expr` does not compile, or its type is known and is not a boolean, as in
+  `size(spec.items)`;
+- the `expr` is longer than 512 bytes, or nests deeper than 16 levels as the CEL
+  parser counts them. Split a longer condition into several waits.
+
+The waits of a [migration ladder](/gating/versioned-migrations/) may hold at most
+16 KiB of `expr` text together.
 
 ### `patch`
 

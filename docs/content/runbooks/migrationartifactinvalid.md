@@ -28,8 +28,11 @@ Common causes:
   one verb, an action with an empty or duplicate name, or two migrations sharing
   a name (names are the idempotency-ledger key and must be unique).
 - A `wait` action that sets neither `duration` nor `expr`, sets an `expr` without a
-  `target`, or whose `expr` does not compile.
-- More than 64 KiB of `wait.expr` text across the `actions` and `down` of all
+  `target`, or whose `expr` does not compile or has a known type other than
+  boolean.
+- A `wait.expr` longer than 512 bytes, or nested deeper than 16 levels as the CEL
+  parser counts them.
+- More than 16 KiB of `wait.expr` text across the `actions` and `down` of all
   migrations in the ladder.
 
 This validates the same invariants the admission webhook enforces for inline
@@ -51,8 +54,9 @@ not at `kubectl apply`.
         apply: { ... }
   ```
 
-- Give each `wait` a `duration`, an `expr` with a `target`, or both; shorten the
-  expressions of a ladder that exceeds the limit. Editing a migration whose
+- Give each `wait` a `duration`, an `expr` with a `target`, or both; split an
+  expression that is too long or nested too deeply into several waits, and shorten
+  the expressions of a ladder that exceeds its limit. Editing a migration whose
   version transition is in flight runs its completed actions again, because the
   record of completed actions is keyed by a hash of the whole migration.
 
