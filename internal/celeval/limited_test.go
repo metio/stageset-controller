@@ -6,6 +6,7 @@ package celeval
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // joined repeats term, joined by ||, as often as fits into limit bytes.
@@ -31,8 +32,14 @@ func TestCompileLimited(t *testing.T) {
 		{"equality on a dyn field", joined("spec.a==1", MaxLimitedExprBytes), ""},
 		{"empty list literals", joined("[].map(x,x)==[]", MaxLimitedExprBytes), ""},
 		{"over the length limit", pad(MaxLimitedExprBytes + 1), "513 bytes, exceeding the limit of 512"},
-		{"nested brackets", "size(" + strings.Repeat("[", 40) + strings.Repeat("]", 40) + ") == 1", "recursion limit exceeded"},
-		{"nested parentheses", strings.Repeat("(", 40) + "true" + strings.Repeat(")", 40), "recursion limit exceeded"},
+		{"parentheses at the depth limit", strings.Repeat("(", 15) + "true" + strings.Repeat(")", 15), ""},
+		{"parentheses over the depth limit", strings.Repeat("(", 16) + "true" + strings.Repeat(")", 16), "recursion"},
+		{"field selections at the depth limit", "spec" + strings.Repeat(".a", 15) + "==1", ""},
+		{"field selections over the depth limit", "spec" + strings.Repeat(".a", 16) + "==1", "recursion"},
+		{"sum at the depth limit", "1" + strings.Repeat("+1", 15) + "==16", ""},
+		{"sum over the depth limit", "1" + strings.Repeat("+1", 16) + "==17", "recursion"},
+		{"nested brackets", "size(" + strings.Repeat("[", 40) + strings.Repeat("]", 40) + ") == 1", "recursion"},
+		{"nested parentheses", strings.Repeat("(", 40) + "true" + strings.Repeat(")", 40), "recursion"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -57,6 +64,30 @@ func TestCompileLimited_LengthErrorOmitsExpression(t *testing.T) {
 	_, err := CompileLimited(strings.Repeat("z", MaxLimitedExprBytes+1))
 	if err == nil || strings.Contains(err.Error(), "zzz") {
 		t.Fatalf("err = %v, want one without the expression", err)
+	}
+}
+
+// cel-go reports every undeclared reference with the source line, and a type
+// mismatch with the whole inferred type; both must fit a condition message.
+func TestCompileLimited_ErrorIsCapped(t *testing.T) {
+	t.Parallel()
+	for name, expr := range map[string]string{
+		"many issues":           joined("a", MaxLimitedExprBytes),
+		"multi-byte characters": joined("a=='ü'", MaxLimitedExprBytes),
+		"large type":            "[1]" + strings.Repeat(".map(a,{a:a})", 5) + strings.Repeat(" ", 300),
+	} {
+		_, err := CompileLimited(expr)
+		if err == nil {
+			t.Errorf("%s: must be refused", name)
+			continue
+		}
+		msg := err.Error()
+		if len(msg) > maxLimitedErrorBytes || !utf8.ValidString(msg) {
+			t.Errorf("%s: %d bytes, valid UTF-8 %t; want at most %d valid bytes", name, len(msg), utf8.ValidString(msg), maxLimitedErrorBytes)
+		}
+		if !strings.HasPrefix(msg, "compile CEL") && !strings.HasPrefix(msg, "CEL ") {
+			t.Errorf("%s: the cut must keep the start of the message: %.80s", name, msg)
+		}
 	}
 }
 
