@@ -128,7 +128,13 @@ A wait is rejected at admission when:
 - the `expr` does not compile, or its type is known and is not a boolean, as in
   `size(spec.items)`;
 - the `expr` is longer than 512 bytes, or nests deeper than 16 levels as the CEL
-  parser counts them. Split a longer condition into several waits.
+  parser counts them. Besides brackets and parentheses, a comparison on 16 field
+  selections in a row (`spec.a.b…`) or a sum of 17 terms exceeds it; chains of `&&`
+  and `||` do not.
+
+Conditions joined by `&&` can be split into several waits when they exceed a limit.
+The waits then check one after the other, so the conditions no longer have to hold
+at the same moment. An `||` cannot be split this way.
 
 The waits of a [migration ladder](/gating/versioned-migrations/) may hold at most
 16 KiB of `expr` text together.

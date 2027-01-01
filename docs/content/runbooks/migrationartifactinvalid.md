@@ -54,9 +54,11 @@ not at `kubectl apply`.
         apply: { ... }
   ```
 
-- Give each `wait` a `duration`, an `expr` with a `target`, or both; split an
-  expression that is too long or nested too deeply into several waits, and shorten
-  the expressions of a ladder that exceeds its limit. Editing a migration whose
+- Give each `wait` a `duration`, an `expr` with a `target`, or both. Shorten
+  or flatten an expression that is too long or nested too deeply; conditions joined
+  by `&&` can be split into several waits, which then check one after the other
+  instead of at the same moment. Shorten the expressions of a ladder that exceeds
+  its limit. Editing a migration whose
   version transition is in flight runs its completed actions again, because the
   record of completed actions is keyed by a hash of the whole migration.
 
