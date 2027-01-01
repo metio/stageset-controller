@@ -4159,6 +4159,48 @@ spec:
                 items:
                   type: string
                 type: array
+              imageVerificationBypass:
+                description: |-
+                  ImageVerificationBypass records the stages.metio.wtf/skip-image-verification
+                  value the controller last honored and the artifacts it covers. A stage whose
+                  artifact digest differs from the recorded one is verified again.
+                properties:
+                  reason:
+                    description: |-
+                      Reason is the value of the stages.metio.wtf/skip-image-verification
+                      annotation.
+                    type: string
+                  stages:
+                    description: |-
+                      Stages lists the artifact each stage was pinned to in the run that first
+                      honored the value.
+                    items:
+                      description: BypassedStageArtifact is one stage's artifact covered
+                        by a break-glass value.
+                      properties:
+                        digest:
+                          description: |-
+                            Digest is the digest of the covered artifact. The bypass is bound to it
+                            because a source can publish new content under an unchanged revision.
+                          type: string
+                        revision:
+                          description: Revision is the human-readable revision of
+                            the covered artifact.
+                          type: string
+                        stage:
+                          description: Stage is the name of the stage.
+                          type: string
+                      required:
+                      - digest
+                      - stage
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - stage
+                    x-kubernetes-list-type: map
+                required:
+                - reason
+                type: object
               lastAppliedRevisions:
                 additionalProperties:
                   type: string

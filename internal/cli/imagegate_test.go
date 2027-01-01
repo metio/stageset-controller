@@ -4,10 +4,15 @@
 package cli
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +27,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	stagesv1 "github.com/metio/stageset-controller/api/v1"
+	"github.com/metio/stageset-controller/internal/artifact"
+	"github.com/metio/stageset-controller/internal/imageverify"
 )
 
 const testDigest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -269,5 +276,104 @@ func TestApply_RefusesUnverifiedImage(t *testing.T) {
 	err := c.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: "web"}, &d)
 	if !apierrors.IsNotFound(err) {
 		t.Errorf("a refused stage must write nothing; Get = %v", err)
+	}
+}
+
+// serveStageArtifact publishes files as the artifact makeStageSet's stage names and
+// returns its digest.
+func serveStageArtifact(t *testing.T, c client.Client, ns, name string, files map[string]string) string {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for path, content := range files {
+		if err := tw.WriteHeader(&tar.Header{Name: path, Mode: 0o600, Size: int64(len(content)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatalf("tar header: %v", err)
+		}
+		if _, err := tw.Write([]byte(content)); err != nil {
+			t.Fatalf("tar write: %v", err)
+		}
+	}
+	if err := errors.Join(tw.Close(), gz.Close()); err != nil {
+		t.Fatalf("close tarball: %v", err)
+	}
+	tarball := buf.Bytes()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(tarball)
+	}))
+	t.Cleanup(srv.Close)
+	digest := fmt.Sprintf("sha256:%x", sha256.Sum256(tarball))
+
+	ea := &unstructured.Unstructured{}
+	ea.SetGroupVersionKind(artifact.ExternalArtifactGVK)
+	ea.SetNamespace(ns)
+	ea.SetName(name)
+	if err := c.Create(context.Background(), ea); err != nil {
+		t.Fatalf("create ExternalArtifact: %v", err)
+	}
+	ea.Object["status"] = map[string]any{
+		"artifact":   map[string]any{"url": srv.URL + "/a.tar.gz", "revision": "rev1", "digest": digest},
+		"conditions": []any{map[string]any{"type": "Ready", "status": "True", "reason": "Succeeded"}},
+	}
+	if err := c.Status().Update(context.Background(), ea); err != nil {
+		t.Fatalf("update ExternalArtifact status: %v", err)
+	}
+	return digest
+}
+
+// TestDiff_RecordedBypass: once the controller recorded the break-glass value, a
+// diff skips verification only for the artifact the record covers.
+func TestDiff_RecordedBypass(t *testing.T) {
+	for name, tc := range map[string]struct {
+		otherDigest bool
+		sourceDir   bool
+		wantCode    int
+	}{
+		"recorded artifact": {wantCode: exitDiff},
+		"another artifact":  {otherDigest: true, wantCode: exitError},
+		"local render":      {sourceDir: true, wantCode: exitError},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := envtestConfig(t)
+			c := testClient(t, cfg)
+			reg := uniqueRegistry(t, c)
+			ns := makeNamespace(t, c, "diffbypass")
+			files := map[string]string{"d.yaml": deploymentManifest(ns, "web", reg+"/app:1.0")}
+			digest := serveStageArtifact(t, c, ns, "app-artifact", files)
+			if tc.otherDigest {
+				digest = testDigest
+			}
+			ss := makeStageSet(t, c, ns, "app")
+			ss.Annotations = map[string]string{imageverify.SkipAnnotation: "registry outage"}
+			if err := c.Update(context.Background(), ss); err != nil {
+				t.Fatalf("annotate StageSet: %v", err)
+			}
+			ss.Status.ImageVerificationBypass = &stagesv1.ImageVerificationBypass{
+				Reason: "registry outage",
+				Stages: []stagesv1.BypassedStageArtifact{{Stage: "first", Digest: digest}},
+			}
+			if err := c.Status().Update(context.Background(), ss); err != nil {
+				t.Fatalf("record the bypass: %v", err)
+			}
+
+			args := []string{"diff", "app", "-n", ns, "--color", "never"}
+			if tc.sourceDir {
+				args = append(args, "--source-dir", writeSourceTree(t, files))
+			}
+			v := &fakeVerifier{err: errors.New("no matching signature")}
+			_, stderr, code := runCLIWithVerifier(t, cfg, v, args...)
+			if code != tc.wantCode {
+				t.Fatalf("diff exit = %d, want %d (stderr=%s)", code, tc.wantCode, stderr)
+			}
+			if tc.wantCode == exitDiff {
+				if v.count() != 0 || !strings.Contains(stderr, "warning: image verification skipped") {
+					t.Errorf("a covered artifact should skip with a warning; %d calls, stderr=%s", v.count(), stderr)
+				}
+				return
+			}
+			if v.count() == 0 || !strings.Contains(stderr, "already used for other artifacts") {
+				t.Errorf("an uncovered render should be verified and say why; %d calls, stderr=%s", v.count(), stderr)
+			}
+		})
 	}
 }

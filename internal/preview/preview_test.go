@@ -150,6 +150,9 @@ data:
 	if !render.Local {
 		t.Error("expected Local=true for --source-dir render")
 	}
+	if render.Digest != "" {
+		t.Errorf("a local render has no artifact, got digest %q", render.Digest)
+	}
 	if len(render.Objects) != 1 || render.Objects[0].GetName() != "settings" {
 		t.Fatalf("unexpected render objects: %v", render.Objects)
 	}

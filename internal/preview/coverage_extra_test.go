@@ -226,7 +226,7 @@ func sha256Of(b []byte) string {
 // TestRenderStage_FromClusterArtifact drives the successful cluster-fetch branch
 // of sourceFiles end-to-end: a ready ExternalArtifact whose URL serves a tarball
 // is resolved, fetched, and built — the render is non-local and carries the
-// artifact revision.
+// artifact revision and digest.
 func TestRenderStage_FromClusterArtifact(t *testing.T) {
 	tarball := tarGz(t, map[string]string{"cm.yaml": `apiVersion: v1
 kind: ConfigMap
@@ -268,6 +268,9 @@ data:
 	}
 	if render.Revision != "rev-1@"+sha256Of(tarball) {
 		t.Errorf("render carries wrong revision: %q", render.Revision)
+	}
+	if render.Digest != sha256Of(tarball) {
+		t.Errorf("render carries wrong digest: %q", render.Digest)
 	}
 	if len(render.Objects) != 1 || render.Objects[0].GetName() != "settings" {
 		t.Fatalf("unexpected render objects: %v", render.Objects)

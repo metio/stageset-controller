@@ -1413,6 +1413,43 @@ type StageSetStatus struct {
 	// stages.metio.wtf/budget-override annotation, so an override fires once.
 	// +optional
 	LastHandledBudgetOverride string `json:"lastHandledBudgetOverride,omitempty"`
+
+	// ImageVerificationBypass records the stages.metio.wtf/skip-image-verification
+	// value the controller last honored and the artifacts it covers. A stage whose
+	// artifact digest differs from the recorded one is verified again.
+	// +optional
+	ImageVerificationBypass *ImageVerificationBypass `json:"imageVerificationBypass,omitempty"`
+}
+
+// ImageVerificationBypass is a break-glass value and the artifacts it covers.
+type ImageVerificationBypass struct {
+	// Reason is the value of the stages.metio.wtf/skip-image-verification
+	// annotation.
+	// +required
+	Reason string `json:"reason"`
+
+	// Stages lists the artifact each stage was pinned to in the run that first
+	// honored the value.
+	// +optional
+	// +listType=map
+	// +listMapKey=stage
+	Stages []BypassedStageArtifact `json:"stages,omitempty"`
+}
+
+// BypassedStageArtifact is one stage's artifact covered by a break-glass value.
+type BypassedStageArtifact struct {
+	// Stage is the name of the stage.
+	// +required
+	Stage string `json:"stage"`
+
+	// Digest is the digest of the covered artifact. The bypass is bound to it
+	// because a source can publish new content under an unchanged revision.
+	// +required
+	Digest string `json:"digest"`
+
+	// Revision is the human-readable revision of the covered artifact.
+	// +optional
+	Revision string `json:"revision,omitempty"`
 }
 
 // BudgetFreeze reports an active (or, under dryRun, simulated) error-budget

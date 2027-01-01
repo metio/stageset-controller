@@ -140,16 +140,53 @@ forgotten.
 
 ## Break glass
 
-A genuine emergency — a broken signing pipeline blocking a critical fix — can bypass
-the gate for one reconcile by annotating the `StageSet`:
+In a genuine emergency, such as a broken signing pipeline that blocks a critical fix, an
+operator can bypass the gate for the artifacts a `StageSet` is about to deploy:
 
-```shell
-kubectl annotate stageset acme stages.metio.wtf/skip-image-verification="pipeline outage, INC-1234"
-```
+1. Wait until the wanted revision is held as `ImageUnverified`. A value set earlier is
+   used up on the artifacts that are current at that moment.
+2. Annotate the `StageSet` with the reason:
 
-The bypass covers the stages and the actions of that reconcile, and records a
-`Warning` event naming the reason for each of them. It is an operator action; a
-tenant editing their own `StageSet` should not hold this power.
+   ```shell
+   kubectl annotate stageset acme stages.metio.wtf/skip-image-verification="pipeline outage, INC-1234"
+   ```
+
+3. Request a reconcile, because an annotation edit alone starts none:
+
+   ```shell
+   stagesetctl reconcile acme
+   ```
+
+4. Keep the annotation until an artifact whose images verify has been deployed. Removing it
+   ends the bypass at the next reconcile, and the running artifact is then verified again.
+
+The first run that honors a value records it in `status.imageVerificationBypass`, together
+with the artifact digest of every stage. From then on the value covers exactly those
+artifacts: a later stage of the same rollout, every re-apply of the same content, and the
+actions of a covered stage. A stage whose artifact changes is verified again, while the other
+stages stay covered. To bypass verification for another artifact, set a new value. While a
+run is held by an update window, an error budget of the `StageSet` or a pending approval,
+nothing is recorded and the value stays unused.
+
+A rollback restores a stage without verification when the artifact it restores is covered, or
+when the artifact it replaces is, so a bypassed rollout can be undone during the outage that
+caused the bypass. `spec.onRollback` actions follow the restore that triggered them; if one
+stage had to be verified, they are verified too.
+
+Every bypass records an `ImageVerificationSkipped` `Warning` event that names the reason. It
+is an operator action; a tenant editing their own `StageSet` should not hold this power.
+
+The bypass has these limits:
+
+- It is bound to a stage's artifact. While the artifact stays the same, the bypass also covers
+  an edit of the stage's `patches` or `path`, changed `substituteFrom` inputs, an image tag that
+  moved, and the artifact an action renders, which is resolved when the action runs.
+- A stage held by its own promotion gate or error budget is held after the value was used.
+- Undoing a bypassed rollout also skips a policy that was tightened after the restored
+  artifact was deployed.
+- A new value replaces the record of the earlier one. An artifact that only the earlier value
+  covered is verified when a rollback restores it.
+- A value set again after a different one counts as new.
 
 ## Air-gapped clusters
 

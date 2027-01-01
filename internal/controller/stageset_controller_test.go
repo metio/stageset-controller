@@ -367,16 +367,26 @@ func TestReconcile_DirectExternalArtifact(t *testing.T) {
 	}
 }
 
+// repointArtifact publishes files as a new revision of the ExternalArtifact and
+// returns that revision.
 func repointArtifact(t *testing.T, c client.Client, ns, eaName string, files map[string]string) string {
 	t.Helper()
 	tarball := makeTarGz(t, files)
+	sum := sha256.Sum256(tarball)
+	revision := "rev2@sha256:" + hex.EncodeToString(sum[:])
+	repointArtifactAt(t, c, ns, eaName, revision, tarball)
+	return revision
+}
+
+// repointArtifactAt publishes tarball under the given revision.
+func repointArtifactAt(t *testing.T, c client.Client, ns, eaName, revision string, tarball []byte) {
+	t.Helper()
 	sum := sha256.Sum256(tarball)
 	digest := "sha256:" + hex.EncodeToString(sum[:])
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(tarball)
 	}))
 	t.Cleanup(srv.Close)
-	revision := "rev2@" + digest
 
 	ctx := context.Background()
 	ea := &unstructured.Unstructured{}
@@ -390,7 +400,6 @@ func repointArtifact(t *testing.T, c client.Client, ns, eaName string, files map
 	if err := c.Status().Update(ctx, ea); err != nil {
 		t.Fatalf("update ExternalArtifact: %v", err)
 	}
-	return revision
 }
 
 func cmExists(t *testing.T, c client.Client, ns, name string) bool {
