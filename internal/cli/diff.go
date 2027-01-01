@@ -197,7 +197,7 @@ func runDiff(ctx context.Context, o *options, opts diffOptions) error {
 		// Verify and digest-pin governed images before the diff, as the controller
 		// does before it applies, so both the server-side and the client-side diff
 		// compare the pinned render the controller would write.
-		if gerr := gate.gateStage(ctx, &ss, stage.Name, render.Objects); gerr != nil {
+		if gerr := gate.gateStage(ctx, &ss, stage.Name, render.Digest, render.Objects); gerr != nil {
 			return runtimeErr(gerr)
 		}
 		refs := make([]inventory.ObjectRef, 0, len(render.Objects))

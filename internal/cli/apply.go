@@ -147,7 +147,7 @@ func runApply(ctx context.Context, o *options, opts applyOptions) error {
 		apply.StampStageLabel(render.Objects, stagesv1.StageLabel, stage.Name)
 		// Verify and digest-pin governed images as the controller does; a stage
 		// whose images fail is refused before anything of it is written.
-		if gerr := gate.gateStage(ctx, &ss, stage.Name, render.Objects); gerr != nil {
+		if gerr := gate.gateStage(ctx, &ss, stage.Name, render.Digest, render.Objects); gerr != nil {
 			return runtimeErr(gerr)
 		}
 

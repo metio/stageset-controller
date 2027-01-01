@@ -98,6 +98,7 @@ type StageRender struct {
 	Stage    string
 	Objects  []*unstructured.Unstructured
 	Revision string // artifact revision, empty when rendered from a local dir
+	Digest   string // artifact digest, empty when rendered from a local dir
 	Local    bool   // true when the source came from SourceDirs
 	// Files is the stage's source tree as fetched, before decryption or build —
 	// the same bytes the reconciler reads a spec.version.fromArtifact file from.
@@ -137,7 +138,7 @@ func SelectStages(ss *stagesv1.StageSet, names []string) ([]stagesv1.Stage, erro
 // stage's patches and post-build substitutions, and returns the apply-ready
 // objects — the controller's fetch→decrypt→build order.
 func (e *Engine) RenderStage(ctx context.Context, ss *stagesv1.StageSet, stage *stagesv1.Stage) (StageRender, error) {
-	files, revision, local, err := e.sourceFiles(ctx, ss, stage)
+	files, source, err := e.sourceFiles(ctx, ss, stage)
 	if err != nil {
 		return StageRender{}, err
 	}
@@ -156,28 +157,36 @@ func (e *Engine) RenderStage(ctx context.Context, ss *stagesv1.StageSet, stage *
 	if err != nil {
 		return StageRender{}, fmt.Errorf("build stage %q: %w", stage.Name, err)
 	}
-	return StageRender{Stage: stage.Name, Objects: objs, Revision: revision, Local: local, Files: rawFiles}, nil
+	return StageRender{Stage: stage.Name, Objects: objs, Revision: source.revision, Digest: source.digest, Local: source.local, Files: rawFiles}, nil
 }
 
-// sourceFiles returns the artifact file tree for a stage, preferring a local
-// SourceDir over a cluster fetch.
-func (e *Engine) sourceFiles(ctx context.Context, ss *stagesv1.StageSet, stage *stagesv1.Stage) (files map[string]string, revision string, local bool, err error) {
+// renderSource identifies where a stage's files came from. The revision and digest
+// are empty for a local directory.
+type renderSource struct {
+	revision string
+	digest   string
+	local    bool
+}
+
+// sourceFiles returns the artifact file tree for a stage and its source,
+// preferring a local SourceDir over a cluster fetch.
+func (e *Engine) sourceFiles(ctx context.Context, ss *stagesv1.StageSet, stage *stagesv1.Stage) (files map[string]string, source renderSource, err error) {
 	if dir, ok := e.sourceDir(stage.Name); ok {
 		files, err = readDirFiles(dir)
 		if err != nil {
-			return nil, "", false, fmt.Errorf("read --source-dir for stage %q: %w", stage.Name, err)
+			return nil, renderSource{}, fmt.Errorf("read --source-dir for stage %q: %w", stage.Name, err)
 		}
-		return files, "", true, nil
+		return files, renderSource{local: true}, nil
 	}
 	ra, err := e.Resolver.Resolve(ctx, e.Client, stage.SourceRef, ss.Namespace)
 	if err != nil {
-		return nil, "", false, fmt.Errorf("resolve source for stage %q: %w", stage.Name, err)
+		return nil, renderSource{}, fmt.Errorf("resolve source for stage %q: %w", stage.Name, err)
 	}
 	files, err = e.Fetcher.Fetch(ctx, ra.URL, ra.Digest, "")
 	if err != nil {
-		return nil, "", false, fmt.Errorf("fetch artifact for stage %q: %w", stage.Name, err)
+		return nil, renderSource{}, fmt.Errorf("fetch artifact for stage %q: %w", stage.Name, err)
 	}
-	return files, ra.Revision, false, nil
+	return files, renderSource{revision: ra.Revision, digest: ra.Digest}, nil
 }
 
 func (e *Engine) sourceDir(stage string) (string, bool) {

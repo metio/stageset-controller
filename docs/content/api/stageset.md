@@ -532,6 +532,12 @@ status:
     revisions: { payments/payments-app: sha256:cafe }
     nextWindowOpens: "2026-06-16T08:00:00Z"
   lastHandledUpdateOverride: "2026-06-15T09:30:00Z"
+  imageVerificationBypass:     # the break-glass value last honored and what it covers
+    reason: "pipeline outage, INC-1234"
+    stages:
+      - stage: production
+        digest: sha256:1a2b
+        revision: sha256:1a2b
 ```
 
 The `Ready` condition's reason is one of the wire-stable values documented in the

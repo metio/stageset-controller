@@ -190,7 +190,7 @@ func (r *StageSetReconciler) rollbackStageToSnapshot(ctx context.Context, ss *st
 	if derr != nil {
 		return "", false, "", derr
 	}
-	objects, rbReason, rbMsg, rbErr := r.rollbackStageObjects(ctx, ss, stage, *ref, fetcher, dec)
+	objects, rbReason, rbMsg, rbErr := r.rollbackStageObjects(ctx, ss, stage, *ref, scope.bypassed(ss, *ref), fetcher, dec)
 	if rbErr != nil {
 		return "", false, "", rbErr
 	}

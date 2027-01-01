@@ -19,6 +19,7 @@ import (
 	"github.com/metio/stageset-controller/internal/artifact"
 	"github.com/metio/stageset-controller/internal/build"
 	"github.com/metio/stageset-controller/internal/decryptor"
+	"github.com/metio/stageset-controller/internal/imageverify"
 	"github.com/metio/stageset-controller/internal/inventory"
 	"github.com/metio/stageset-controller/internal/rollbackstore"
 	"github.com/metio/stageset-controller/internal/stageinv"
@@ -155,6 +156,46 @@ type rollbackScope struct {
 	// deferPrune is set when an inventory was reconstructed this pass: the
 	// rollback then deletes nothing, as the forward pass does.
 	deferPrune bool
+	// pinnedDigests maps each stage to the artifact digest this run pinned.
+	pinnedDigests map[string]string
+}
+
+// bypassed reports whether restoring ref skips image verification: the artifact
+// being restored is one the break-glass annotation covers, or this run's own
+// artifact of the stage is, so a bypassed run can also be undone.
+func (s rollbackScope) bypassed(ss *stagesv1.StageSet, ref stagesv1.StageArtifactRef) bool {
+	return imageverify.BypassCovers(ss, ref.Stage, ref.Digest) ||
+		imageverify.BypassCovers(ss, ref.Stage, s.pinnedDigests[ref.Stage])
+}
+
+// bypassedStage is bypassed for the snapshot artifact of one stage.
+func (s rollbackScope) bypassedStage(ss *stagesv1.StageSet, stage string) bool {
+	for _, ref := range ss.Status.LastAppliedSnapshot {
+		if ref.Stage == stage {
+			return s.bypassed(ss, ref)
+		}
+	}
+	return false
+}
+
+// bypassedAll reports whether a rollback to the last-applied snapshot restores
+// something and skips image verification for every stage it restores.
+func (s rollbackScope) bypassedAll(ss *stagesv1.StageSet) bool {
+	inSpec := make(map[string]bool, len(ss.Spec.Stages))
+	for i := range ss.Spec.Stages {
+		inSpec[ss.Spec.Stages[i].Name] = true
+	}
+	restores := false
+	for _, ref := range ss.Status.LastAppliedSnapshot {
+		if !inSpec[ref.Stage] {
+			continue
+		}
+		if !s.bypassed(ss, ref) {
+			return false
+		}
+		restores = true
+	}
+	return restores
 }
 
 // tracked is every ref the stage may have live after this pass's forward loop.
@@ -246,7 +287,7 @@ func (r *StageSetReconciler) attemptRollback(ctx context.Context, ss *stagesv1.S
 		if !ok {
 			continue // stage removed from the spec: not restored, pruned normally
 		}
-		objects, rbReason, rbMsg, rbErr := r.rollbackStageObjects(ctx, ss, stage, ref, fetcher, dec)
+		objects, rbReason, rbMsg, rbErr := r.rollbackStageObjects(ctx, ss, stage, ref, scope.bypassed(ss, ref), fetcher, dec)
 		if rbErr != nil {
 			return "", "", rbErr
 		}
@@ -313,7 +354,8 @@ func (r *StageSetReconciler) attemptRollback(ctx context.Context, ss *stagesv1.S
 }
 
 // rollbackStageObjects re-fetches the recorded revision (digest-verified) and
-// re-renders it under the current spec.
+// re-renders it under the current spec. bypassed skips the image-verification gate
+// (see rollbackScope.bypassed).
 //
 // The error return is reserved for a TRANSIENT rollback-store outage: a failed
 // Get is surfaced (not swallowed) so the reconcile backs off and retries rather
@@ -323,7 +365,7 @@ func (r *StageSetReconciler) attemptRollback(ctx context.Context, ss *stagesv1.S
 // snapshot (decode failure) are both non-transient: they fall through to the
 // producer re-fetch after eventing the corruption, since the store can't serve
 // this revision but the producer still might.
-func (r *StageSetReconciler) rollbackStageObjects(ctx context.Context, ss *stagesv1.StageSet, stage *stagesv1.Stage, ref stagesv1.StageArtifactRef, fetcher *artifact.Fetcher, dec *decryptor.Decryptor) ([]*unstructured.Unstructured, string, string, error) {
+func (r *StageSetReconciler) rollbackStageObjects(ctx context.Context, ss *stagesv1.StageSet, stage *stagesv1.Stage, ref stagesv1.StageArtifactRef, bypassed bool, fetcher *artifact.Fetcher, dec *decryptor.Decryptor) ([]*unstructured.Unstructured, string, string, error) {
 	// Bit-exact, GC-independent path: the external store holds the rendered
 	// output from when this revision was last applied.
 	if r.RollbackStore != nil {
@@ -342,7 +384,7 @@ func (r *StageSetReconciler) rollbackStageObjects(ctx context.Context, ss *stage
 				// A stored render can carry the markers of the apply it was
 				// captured from.
 				apply.StripConflictMarkers(objects)
-				return r.verifiedRollbackObjects(ctx, ss, ref.Stage, objects)
+				return r.verifiedRollbackObjects(ctx, ss, ref.Stage, bypassed, objects)
 			}
 			// Corrupt snapshot: the bytes are unusable. Event it and fall
 			// through to the producer re-fetch — the producer may still hold
@@ -387,7 +429,7 @@ func (r *StageSetReconciler) rollbackStageObjects(ctx context.Context, ss *stage
 		return nil, ReasonPreviousRevisionUnavailable,
 			fmt.Sprintf("cannot roll back stage %q: rebuilding the previous revision failed (%v)", ref.Stage, berr), nil
 	}
-	return r.verifiedRollbackObjects(ctx, ss, ref.Stage, objects)
+	return r.verifiedRollbackObjects(ctx, ss, ref.Stage, bypassed, objects)
 }
 
 // verifiedRollbackObjects runs the image-verification gate over the objects a
@@ -402,11 +444,15 @@ func (r *StageSetReconciler) rollbackStageObjects(ctx context.Context, ss *stage
 // then must still be honored — the question is whether the image may run NOW, not
 // whether it could when the snapshot was taken.
 //
+// bypassed is rollbackScope.bypassed for the restored stage: the break-glass
+// annotation covers either the artifact being restored or the one it replaces. The
+// second case keeps a bypassed run undoable during the outage that caused the bypass.
+//
 // A failure is terminal for the rollback (ReasonImageUnverified): re-running the
 // same verification against the same digests gets the same answer, so the stage
 // holds at its failed state rather than reverting to something unverified.
-func (r *StageSetReconciler) verifiedRollbackObjects(ctx context.Context, ss *stagesv1.StageSet, stage string, objects []*unstructured.Unstructured) ([]*unstructured.Unstructured, string, string, error) {
-	if err := r.verifyStageImages(ctx, ss, stage, objects); err != nil {
+func (r *StageSetReconciler) verifiedRollbackObjects(ctx context.Context, ss *stagesv1.StageSet, stage string, bypassed bool, objects []*unstructured.Unstructured) ([]*unstructured.Unstructured, string, string, error) {
+	if err := r.verifyStageImages(ctx, ss, stage, bypassed, objects); err != nil {
 		return nil, ReasonImageUnverified,
 			fmt.Sprintf("cannot roll back stage %q: its previous revision references an image that fails verification now (%v)", stage, err), nil
 	}

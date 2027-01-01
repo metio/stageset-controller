@@ -46,6 +46,12 @@ cosign verify --certificate-identity-regexp <subject> --certificate-oidc-issuer 
   registry, or add its ref to a policy's `skip` list (an audited exemption).
 - **The policy is wrong** (an identity/attestation it shouldn't require): correct the
   `ImageVerificationPolicy`.
-- **A genuine emergency:** the break-glass annotation
-  `stages.metio.wtf/skip-image-verification=<reason>` bypasses the gate for one
-  reconcile and records a Warning event — an operator action, never a tenant's.
+- **A genuine emergency:** while the wanted revision is held as `ImageUnverified`, set the
+  break-glass annotation `stages.metio.wtf/skip-image-verification=<reason>` and request a
+  reconcile with `stagesetctl reconcile <name>`. The value covers the artifacts pinned in the
+  run that first honors it, and each bypass records a Warning event. This is an operator
+  action, never a tenant's. See [Break glass](/security/image-verification/#break-glass).
+- **The message says the annotation's value was already used for other artifacts:** the value
+  covered an earlier artifact, and this one is verified. Prefer an artifact whose images
+  verify. To bypass verification for this one too, set a new value and request a reconcile.
+  `status.imageVerificationBypass` shows the recorded value and the artifacts it covers.
