@@ -417,7 +417,7 @@ func (e *Executor) wait(ctx context.Context, ns string, w *stagesv1.WaitAction) 
 // timeout (default 5m) elapses. Evaluation errors (e.g. a not-yet-populated
 // status) are treated as "not satisfied yet".
 func (e *Executor) pollExpr(ctx context.Context, ns string, target *meta.NamespacedObjectKindReference, expr string, timeout *metav1.Duration) error {
-	prog, err := celeval.Compile(expr)
+	prog, err := celeval.CompileLimited(expr)
 	if err != nil {
 		return err
 	}

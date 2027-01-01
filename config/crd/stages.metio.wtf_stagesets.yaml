@@ -690,8 +690,9 @@ spec:
                             description: Timeout for the action.
                             type: string
                           wait:
-                            description: Wait blocks for a duration or until a CEL
-                              expression holds.
+                            description: |-
+                              Wait blocks for a duration, until a CEL expression holds, or both in that
+                              order. At least one of the two is required.
                             properties:
                               duration:
                                 description: |-
@@ -1100,8 +1101,9 @@ spec:
                             description: Timeout for the action.
                             type: string
                           wait:
-                            description: Wait blocks for a duration or until a CEL
-                              expression holds.
+                            description: |-
+                              Wait blocks for a duration, until a CEL expression holds, or both in that
+                              order. At least one of the two is required.
                             properties:
                               duration:
                                 description: |-
@@ -1582,8 +1584,9 @@ spec:
                       description: Timeout for the action.
                       type: string
                     wait:
-                      description: Wait blocks for a duration or until a CEL expression
-                        holds.
+                      description: |-
+                        Wait blocks for a duration, until a CEL expression holds, or both in that
+                        order. At least one of the two is required.
                       properties:
                         duration:
                           description: |-
@@ -2031,8 +2034,9 @@ spec:
                                 description: Timeout for the action.
                                 type: string
                               wait:
-                                description: Wait blocks for a duration or until a
-                                  CEL expression holds.
+                                description: |-
+                                  Wait blocks for a duration, until a CEL expression holds, or both in that
+                                  order. At least one of the two is required.
                                 properties:
                                   duration:
                                     description: |-
@@ -2439,8 +2443,9 @@ spec:
                                 description: Timeout for the action.
                                 type: string
                               wait:
-                                description: Wait blocks for a duration or until a
-                                  CEL expression holds.
+                                description: |-
+                                  Wait blocks for a duration, until a CEL expression holds, or both in that
+                                  order. At least one of the two is required.
                                 properties:
                                   duration:
                                     description: |-
@@ -2847,8 +2852,9 @@ spec:
                                 description: Timeout for the action.
                                 type: string
                               wait:
-                                description: Wait blocks for a duration or until a
-                                  CEL expression holds.
+                                description: |-
+                                  Wait blocks for a duration, until a CEL expression holds, or both in that
+                                  order. At least one of the two is required.
                                 properties:
                                   duration:
                                     description: |-

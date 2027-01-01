@@ -4,6 +4,7 @@
 package actions
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -33,6 +34,8 @@ func TestValidateWait(t *testing.T) {
 		{"duration and expr without target", &stagesv1.WaitAction{Duration: second, Expr: "true"}, true},
 		{"broken expr", &stagesv1.WaitAction{Target: configMapTarget, Expr: "status.((("}, true},
 		{"expr of a type other than bool", &stagesv1.WaitAction{Target: configMapTarget, Expr: "size(spec.items)"}, true},
+		{"expr over the length limit", &stagesv1.WaitAction{Target: configMapTarget, Expr: "true" + strings.Repeat(" ", 509)}, true},
+		{"expr over the depth limit", &stagesv1.WaitAction{Target: configMapTarget, Expr: strings.Repeat("(", 40) + "true" + strings.Repeat(")", 40)}, true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

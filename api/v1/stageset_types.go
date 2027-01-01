@@ -717,7 +717,8 @@ type Action struct {
 	// +optional
 	HTTP *HTTPAction `json:"http,omitempty"`
 
-	// Wait blocks for a duration or until a CEL expression holds.
+	// Wait blocks for a duration, until a CEL expression holds, or both in that
+	// order. At least one of the two is required.
 	// +optional
 	Wait *WaitAction `json:"wait,omitempty"`
 

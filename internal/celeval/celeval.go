@@ -23,6 +23,16 @@ import (
 // expression over one object's status is far below it in normal use.
 const maxEvalCost uint64 = 10_000_000
 
+// The limits CompileLimited puts on one expression. Type-checking costs CPU by an
+// expression's shape and nesting: a few hundred bytes of nested brackets compile
+// far slower than a long flat condition, so length alone bounds little.
+const (
+	// MaxLimitedExprBytes is the longest expression CompileLimited accepts.
+	MaxLimitedExprBytes = 512
+	// maxLimitedExprDepth is the deepest nesting, as the CEL parser counts it.
+	maxLimitedExprDepth = 16
+)
+
 // Program is a compiled boolean CEL expression.
 type Program struct {
 	program cel.Program
@@ -34,17 +44,27 @@ func Compile(expr string) (*Program, error) {
 	return compileWithCost(expr, maxEvalCost)
 }
 
+// CompileLimited is Compile for expressions whose number the author controls, such
+// as the waits of a sourced migration ladder: it refuses an expression that is too
+// long or nested too deeply to compile cheaply.
+func CompileLimited(expr string) (*Program, error) {
+	if len(expr) > MaxLimitedExprBytes {
+		return nil, fmt.Errorf("CEL expression has %d bytes, exceeding the limit of %d", len(expr), MaxLimitedExprBytes)
+	}
+	return compileWithCost(expr, maxEvalCost, cel.ParserRecursionLimit(maxLimitedExprDepth))
+}
+
 // compileWithCost is Compile with an explicit cost ceiling. Tests use a small
 // ceiling so the cost-limit path can be exercised without running an expression
 // up to the production budget (which is slow, especially under -race).
-func compileWithCost(expr string, costLimit uint64) (*Program, error) {
-	env, err := cel.NewEnv(
+func compileWithCost(expr string, costLimit uint64, opts ...cel.EnvOption) (*Program, error) {
+	env, err := cel.NewEnv(append([]cel.EnvOption{
 		cel.Variable("apiVersion", cel.StringType),
 		cel.Variable("kind", cel.StringType),
 		cel.Variable("metadata", cel.DynType),
 		cel.Variable("spec", cel.DynType),
 		cel.Variable("status", cel.DynType),
-	)
+	}, opts...)...)
 	if err != nil {
 		return nil, fmt.Errorf("cel env: %w", err)
 	}

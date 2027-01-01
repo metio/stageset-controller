@@ -69,9 +69,10 @@ const (
 	MaxMigrationsPerLadder = 200
 	MaxActionsPerMigration = 100
 	MaxActionRetries       = 10
-	// MaxWaitExprBytes bounds the wait.expr text of a whole ladder. Compiling CEL
-	// costs CPU in proportion to its length, and every validation compiles it all.
-	MaxWaitExprBytes = 64 << 10
+	// MaxWaitExprBytes bounds the wait.expr text of a whole ladder. The limits of
+	// celeval.CompileLimited bound the cost of compiling one expression; this one
+	// bounds how many of them a ladder can ask every validation to compile.
+	MaxWaitExprBytes = 16 << 10
 )
 
 // ValidateLadder applies the per-migration content checks plus migration-name

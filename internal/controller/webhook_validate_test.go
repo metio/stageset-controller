@@ -390,7 +390,7 @@ func TestValidateMigrations_ActionOneof(t *testing.T) {
 		{name: "action with no verb rejected", actions: []stagesv1.Action{{Name: "noop"}}, wantErr: true},
 		{
 			name:    "action with two verbs rejected",
-			actions: []stagesv1.Action{{Name: "two", Delete: &stagesv1.DeleteAction{}, Wait: &stagesv1.WaitAction{}}},
+			actions: []stagesv1.Action{{Name: "two", Delete: &stagesv1.DeleteAction{}, Wait: aWait}},
 			wantErr: true,
 		},
 		{
