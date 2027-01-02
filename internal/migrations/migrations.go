@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	stagesv1 "github.com/metio/stageset-controller/api/v1"
+	"github.com/metio/stageset-controller/internal/actions"
 	"github.com/metio/stageset-controller/internal/artifact"
 )
 
@@ -68,6 +69,11 @@ const (
 	MaxMigrationsPerLadder = 200
 	MaxActionsPerMigration = 100
 	MaxActionRetries       = 10
+	// MaxWaitExprBytes bounds the wait.expr text of a whole ladder. Every
+	// validation compiles all of it, so this limits how many expressions a ladder
+	// can hold beside the limits celeval.CompileLimited puts on each one. None of
+	// them bounds the CPU a crafted expression costs to compile.
+	MaxWaitExprBytes = 16 << 10
 )
 
 // ValidateLadder applies the per-migration content checks plus migration-name
@@ -76,6 +82,9 @@ const (
 func ValidateLadder(ladder []stagesv1.Migration) error {
 	if len(ladder) > MaxMigrationsPerLadder {
 		return fmt.Errorf("migration ladder has %d migrations, exceeding the limit of %d", len(ladder), MaxMigrationsPerLadder)
+	}
+	if n := waitExprBytes(ladder); n > MaxWaitExprBytes {
+		return fmt.Errorf("migration ladder has %d bytes of wait.expr, exceeding the limit of %d", n, MaxWaitExprBytes)
 	}
 	names := make(map[string]bool, len(ladder))
 	for i := range ladder {
@@ -91,11 +100,27 @@ func ValidateLadder(ladder []stagesv1.Migration) error {
 	return nil
 }
 
+// waitExprBytes sums the length of every wait.expr in the ladder, both directions.
+func waitExprBytes(ladder []stagesv1.Migration) int {
+	total := 0
+	for i := range ladder {
+		for _, acts := range [][]stagesv1.Action{ladder[i].Actions, ladder[i].Down} {
+			for j := range acts {
+				if acts[j].Wait != nil {
+					total += len(acts[j].Wait.Expr)
+				}
+			}
+		}
+	}
+	return total
+}
+
 // ValidateMigration checks a single migration is well-formed: a non-empty name
 // free of the ledger-key delimiters "@" and "/", a `to` that parses as a concrete
 // semver, an optional `from` that parses as a semver constraint, and each action
 // setting exactly one verb with a unique non-empty name (action names are the
-// idempotency-ledger key) and an apiVersion on a producer sourceRef. Shared by the
+// idempotency-ledger key), an apiVersion on a producer sourceRef and a valid
+// wait. Shared by the
 // admission webhook (inline migrations) and the sourced-ladder content check.
 func ValidateMigration(m *stagesv1.Migration) error {
 	if m.Name == "" {
@@ -131,16 +156,17 @@ func ValidateMigration(m *stagesv1.Migration) error {
 // validateMigrationActions applies the per-action invariants to one direction's
 // action list (up `actions` or the reverse `down` set): the count cap, exactly
 // one verb, a unique non-empty name (the idempotency-ledger key), no scope or
-// completionAnchor, in-range retries, and an apiVersion on a producer sourceRef.
+// completionAnchor, in-range retries, an apiVersion on a producer sourceRef, and a
+// valid wait.
 // Action names must be unique within a direction; the up and down sets are
 // separate ledger namespaces, so a name may repeat across them.
-func validateMigrationActions(migName, field string, actions []stagesv1.Action) error {
-	if len(actions) > MaxActionsPerMigration {
-		return fmt.Errorf("migration %q has %d %s, exceeding the limit of %d", migName, len(actions), field, MaxActionsPerMigration)
+func validateMigrationActions(migName, field string, acts []stagesv1.Action) error {
+	if len(acts) > MaxActionsPerMigration {
+		return fmt.Errorf("migration %q has %d %s, exceeding the limit of %d", migName, len(acts), field, MaxActionsPerMigration)
 	}
-	seen := make(map[string]bool, len(actions))
-	for j := range actions {
-		a := &actions[j]
+	seen := make(map[string]bool, len(acts))
+	for j := range acts {
+		a := &acts[j]
 		if n := a.VerbCount(); n != 1 {
 			return fmt.Errorf("migration %q %s action %q: exactly one verb must be set, found %d", migName, field, a.Name, n)
 		}
@@ -169,6 +195,9 @@ func validateMigrationActions(migName, field string, actions []stagesv1.Action) 
 			if err := artifact.ValidateProducerRef(a.Apply.SourceRef); err != nil {
 				return fmt.Errorf("migration %q %s action %q apply.sourceRef: %w", migName, field, a.Name, err)
 			}
+		}
+		if err := actions.ValidateWait(a.Wait); err != nil {
+			return fmt.Errorf("migration %q %s action %q: %w", migName, field, a.Name, err)
 		}
 	}
 	return nil

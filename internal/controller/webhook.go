@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	stagesv1 "github.com/metio/stageset-controller/api/v1"
+	"github.com/metio/stageset-controller/internal/actions"
 	"github.com/metio/stageset-controller/internal/artifact"
 	"github.com/metio/stageset-controller/internal/migrations"
 	"github.com/metio/stageset-controller/internal/window"
@@ -705,6 +706,9 @@ func ValidateStages(ss *stagesv1.StageSet) error {
 				if err := validateActionSourceRef(a); err != nil {
 					return fmt.Errorf("stage %q action %q (%s) %w", stage.Name, a.Name, phase.name, err)
 				}
+				if err := actions.ValidateWait(a.Wait); err != nil {
+					return fmt.Errorf("stage %q action %q (%s): %w", stage.Name, a.Name, phase.name, err)
+				}
 			}
 		}
 	}
@@ -732,6 +736,9 @@ func ValidateStages(ss *stagesv1.StageSet) error {
 		}
 		if err := validateActionSourceRef(a); err != nil {
 			return fmt.Errorf("onRollback action %q %w", a.Name, err)
+		}
+		if err := actions.ValidateWait(a.Wait); err != nil {
+			return fmt.Errorf("onRollback action %q: %w", a.Name, err)
 		}
 	}
 	return nil

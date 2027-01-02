@@ -9,7 +9,9 @@
 package celeval
 
 import (
+	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/google/cel-go/cel"
 )
@@ -23,6 +25,21 @@ import (
 // expression over one object's status is far below it in normal use.
 const maxEvalCost uint64 = 10_000_000
 
+// The limits of CompileLimited. They refuse long and deeply nested expressions, and
+// leave room for the conditions users write. They do not bound the CPU a compile
+// costs: the type checker copies the type of an expression, and a chain of macros
+// can multiply the size of that type with every step of a few bytes.
+const (
+	// MaxLimitedExprBytes is the longest expression CompileLimited accepts.
+	MaxLimitedExprBytes = 512
+	// maxLimitedExprDepth is the deepest nesting, as the CEL parser counts it.
+	maxLimitedExprDepth = 16
+	// maxLimitedErrorBytes caps the error text. cel-go repeats the expression and
+	// its inferred type per issue, tens of kilobytes for a short expression, while
+	// a status condition message holds at most 32768 characters.
+	maxLimitedErrorBytes = 1024
+)
+
 // Program is a compiled boolean CEL expression.
 type Program struct {
 	program cel.Program
@@ -34,17 +51,33 @@ func Compile(expr string) (*Program, error) {
 	return compileWithCost(expr, maxEvalCost)
 }
 
+// CompileLimited is Compile with a limit on the length and the nesting of the
+// expression, and on the length of the error. An expression within the limits can
+// still be expensive to compile.
+func CompileLimited(expr string) (*Program, error) {
+	if len(expr) > MaxLimitedExprBytes {
+		return nil, fmt.Errorf("CEL expression has %d bytes, exceeding the limit of %d", len(expr), MaxLimitedExprBytes)
+	}
+	program, err := compileWithCost(expr, maxEvalCost, cel.ParserRecursionLimit(maxLimitedExprDepth))
+	if err != nil && len(err.Error()) > maxLimitedErrorBytes {
+		const mark = "… (truncated)"
+		// The cut may split a multi-byte character, which is dropped.
+		return nil, errors.New(strings.ToValidUTF8(err.Error()[:maxLimitedErrorBytes-len(mark)], "") + mark)
+	}
+	return program, err
+}
+
 // compileWithCost is Compile with an explicit cost ceiling. Tests use a small
 // ceiling so the cost-limit path can be exercised without running an expression
 // up to the production budget (which is slow, especially under -race).
-func compileWithCost(expr string, costLimit uint64) (*Program, error) {
-	env, err := cel.NewEnv(
+func compileWithCost(expr string, costLimit uint64, opts ...cel.EnvOption) (*Program, error) {
+	env, err := cel.NewEnv(append([]cel.EnvOption{
 		cel.Variable("apiVersion", cel.StringType),
 		cel.Variable("kind", cel.StringType),
 		cel.Variable("metadata", cel.DynType),
 		cel.Variable("spec", cel.DynType),
 		cel.Variable("status", cel.DynType),
-	)
+	}, opts...)...)
 	if err != nil {
 		return nil, fmt.Errorf("cel env: %w", err)
 	}

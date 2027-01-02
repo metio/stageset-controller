@@ -21,6 +21,10 @@ It checks:
 - each migration has a name, a `to` that parses as a concrete semver, and an
   optional `from` that parses as a semver constraint;
 - each action sets exactly one verb, with a unique, non-empty name;
+- each `wait` sets a `duration`, an `expr`, or both; an `expr` has a `target`,
+  compiles, and has no known type other than boolean;
+- each `wait.expr` has at most 512 bytes and 16 levels of nesting as the CEL parser
+  counts them, and all of them together at most 16 KiB across the `actions` and `down` of the ladder;
 - migration names are unique across the ladder.
 
 On success it prints the parsed ladder — each migration's boundary, anchor stage,

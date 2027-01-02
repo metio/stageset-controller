@@ -89,8 +89,8 @@ can be read from a `Secret` so tokens never sit in the spec:
 
 ### `wait`
 
-Block for a fixed duration, or until a [CEL](https://github.com/google/cel-spec)
-expression holds against a target object.
+Block for a fixed duration, until a [CEL](https://github.com/google/cel-spec)
+expression holds against a target object, or both in that order.
 
 ```yaml
 - name: settle
@@ -104,12 +104,45 @@ expression holds against a target object.
       name: web
     expr: "status.availableReplicas >= 3"
     timeout: 5m
+- name: settle-then-available
+  timeout: 10m                # bounds the whole action, duration included
+  wait:
+    duration: 30s             # elapses first
+    target:
+      apiVersion: apps/v1
+      kind: Deployment
+      name: web
+    expr: "status.availableReplicas >= 3"
+    timeout: 5m               # bounds only the polling of expr; default 5m
 ```
+
+With both `duration` and `expr`, the action sleeps for the duration and then polls
+the expression until it holds. `wait.timeout` starts with the polling, so a long
+`duration` does not use it up; the action's own `timeout` bounds the two together.
+Each of the action's `retries` starts over and sleeps for the duration again.
+
+A wait is rejected at admission when:
+
+- it sets neither `duration` nor `expr`;
+- it sets an `expr` without a `target`;
+- the `expr` does not compile, or its type is known and is not a boolean, as in
+  `size(spec.items)`;
+- the `expr` is longer than 512 bytes, or nests deeper than 16 levels as the CEL
+  parser counts them. Besides brackets and parentheses, a comparison on 16 field
+  selections in a row (`spec.a.b…`) or a sum of 17 terms exceeds it; chains of `&&`
+  and `||` do not.
+
+Conditions joined by `&&` can be split into several waits when they exceed a limit.
+The waits then check one after the other, so the conditions no longer have to hold
+at the same moment. An `||` cannot be split this way.
+
+The waits of a [migration ladder](/gating/versioned-migrations/) may hold at most
+16 KiB of `expr` text together.
 
 ### `patch`
 
 Patch an existing object — flip a feature flag, scale something, annotate. `type`
-is `merge` (default) for a strategic-merge patch, or `json6902` for a JSON Patch:
+is `merge` (default) or `json6902` for a JSON Patch:
 
 ```yaml
 - name: enable-traffic
@@ -122,6 +155,30 @@ is `merge` (default) for a strategic-merge patch, or `json6902` for a JSON Patch
     patch: |
       { "spec": { "selector": { "release": "green" } } }
 ```
+
+A `merge` patch is a strategic-merge patch wherever the API server supports one,
+which covers the built-in kinds: lists such as a pod's `containers` are merged by
+key. The API server supports none for custom resources, so there the same body is
+applied as a JSON merge patch ([RFC 7386](https://www.rfc-editor.org/rfc/rfc7386)):
+
+```yaml
+- name: pause-podinfo
+  patch:
+    target:
+      apiVersion: helm.toolkit.fluxcd.io/v2
+      kind: HelmRelease
+      name: podinfo
+    patch: |
+      { "spec": { "suspend": true } }
+```
+
+- **A list in the patch replaces the whole list of a custom resource**,
+  `metadata.finalizers` and `metadata.ownerReferences` included. Carry every entry
+  that should stay, or use `type: json6902` to change a single entry.
+- Strategic-merge directives (`$patch`, `$retainKeys`, `$setElementOrder/…`,
+  `$deleteFromPrimitiveList/…`) have no meaning in a JSON merge patch. A patch that
+  holds one fails on a custom resource, without retries, and leaves the object
+  unchanged; use `type: json6902` there.
 
 Instead of a single `name`, the target can carry a `selector` to patch **every**
 object of that kind whose labels match — applied to each in the namespace. Exactly

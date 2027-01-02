@@ -129,6 +129,12 @@ func TestDescribeAction_Table(t *testing.T) {
 			wantDetail: "expr",
 		},
 		{
+			name:       "wait duration then expr",
+			action:     stagesv1.Action{Wait: &stagesv1.WaitAction{Duration: dur(30 * time.Second), Expr: "status.ready == true"}},
+			wantKind:   "wait",
+			wantDetail: "30s, then expr",
+		},
+		{
 			name:       "wait empty",
 			action:     stagesv1.Action{Wait: &stagesv1.WaitAction{}},
 			wantKind:   "wait",
